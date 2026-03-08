@@ -1,0 +1,908 @@
+module Test.Field exposing (main, tests)
+
+import Basics exposing (..)
+import Maybe exposing (Maybe(..))
+import Result exposing (Result(..))
+import Form exposing (Form(..), FormResult(..), FieldId(..), Error(..), FilledForm(..), Msg(..))
+import Form.Field as Field
+import Form.Validate as Validate
+import Test exposing (..)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Form.Field"
+        [ textFieldTests
+        , passwordFieldTests
+        , emailFieldTests
+        , searchFieldTests
+        , textareaFieldTests
+        , numberFieldTests
+        , rangeFieldTests
+        , checkboxFieldTests
+        , selectFieldTests
+        , radioFieldTests
+        , dateFieldTests
+        , hiddenFieldTests
+        , validationTests
+        , fieldMetadataTests
+        ]
+
+
+
+-- TEXT FIELD
+
+
+textFieldTests : Test
+textFieldTests =
+    describe "textField"
+        [ test "produces valid form with value" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "name", "Alice" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "Alice"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "field type is text" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "text"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "text"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+        , test "empty value with required validator is invalid" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid _ ->
+                        Expect.pass
+        ]
+
+
+
+-- PASSWORD FIELD
+
+
+passwordFieldTests : Test
+passwordFieldTests =
+    describe "passwordField"
+        [ test "field type is password" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.passwordField
+                                    { id = FieldId "pw"
+                                    , label = "Password"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "password"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "password"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+        , test "produces valid form with value" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.passwordField
+                                    { id = FieldId "pw"
+                                    , label = "Password"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "pw", "secret" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "secret"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- EMAIL FIELD
+
+
+emailFieldTests : Test
+emailFieldTests =
+    describe "emailField"
+        [ test "field type is email" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.emailField
+                                    { id = FieldId "email"
+                                    , label = "Email"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "email"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- SEARCH FIELD
+
+
+searchFieldTests : Test
+searchFieldTests =
+    describe "searchField"
+        [ test "field type is search" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.searchField
+                                    { id = FieldId "q"
+                                    , label = "Search"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "search"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- TEXTAREA FIELD
+
+
+textareaFieldTests : Test
+textareaFieldTests =
+    describe "textareaField"
+        [ test "field type is textarea" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textareaField
+                                    { id = FieldId "bio"
+                                    , label = "Bio"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "textarea"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- NUMBER FIELD
+
+
+numberFieldTests : Test
+numberFieldTests =
+    describe "numberField"
+        [ test "field type is number" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.numberField
+                                    { id = FieldId "age"
+                                    , label = "Age"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "number"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "validates numeric input" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.numberField
+                                    { id = FieldId "age"
+                                    , label = "Age"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.int
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "age", "25" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output 25
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- RANGE FIELD
+
+
+rangeFieldTests : Test
+rangeFieldTests =
+    describe "rangeField"
+        [ test "field type is range" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.rangeField
+                                    { min = 0, max = 100, step = 1 }
+                                    { id = FieldId "slider"
+                                    , label = "Slider"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "range"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- CHECKBOX FIELD
+
+
+checkboxFieldTests : Test
+checkboxFieldTests =
+    describe "checkboxField"
+        [ test "unchecked produces False" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.checkboxField
+                                    { id = FieldId "agree"
+                                    , label = "I agree"
+                                    , disabled = False
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid output _ ->
+                        Expect.equal output False
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "checked produces True" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.checkboxField
+                                    { id = FieldId "agree"
+                                    , label = "I agree"
+                                    , disabled = False
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "agree", "true" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output True
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "field type is checkbox" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.checkboxField
+                                    { id = FieldId "agree"
+                                    , label = "I agree"
+                                    , disabled = False
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "checkbox"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- SELECT FIELD
+
+
+selectFieldTests : Test
+selectFieldTests =
+    describe "selectField"
+        [ test "valid selection succeeds" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.selectField
+                                    { id = FieldId "color"
+                                    , label = "Color"
+                                    , options =
+                                        [ { value = "red", label = "Red", disabled = False }
+                                        , { value = "blue", label = "Blue", disabled = False }
+                                        ]
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "color", "red" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "red"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "empty selection with required validator is invalid" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.selectField
+                                    { id = FieldId "color"
+                                    , label = "Color"
+                                    , options =
+                                        [ { value = "red", label = "Red", disabled = False } ]
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid _ ->
+                        Expect.pass
+        , test "field type is select" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.selectField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , options = []
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "select"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- RADIO FIELD
+
+
+radioFieldTests : Test
+radioFieldTests =
+    describe "radioField"
+        [ test "valid selection succeeds" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.radioField
+                                    { id = FieldId "size"
+                                    , label = "Size"
+                                    , options =
+                                        [ { value = "s", label = "Small", disabled = False }
+                                        , { value = "m", label = "Medium", disabled = False }
+                                        ]
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "size", "m" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "m"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "field type is radio" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.radioField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , options = []
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "radio"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- DATE FIELD
+
+
+dateFieldTests : Test
+dateFieldTests =
+    describe "dateField"
+        [ test "field type is date" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.dateField
+                                    { id = FieldId "dob"
+                                    , label = "Date of Birth"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.fieldType "date"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- HIDDEN FIELD
+
+
+hiddenFieldTests : Test
+hiddenFieldTests =
+    describe "hiddenField"
+        [ test "hidden field passes through inner form" <|
+            \() ->
+                let
+                    inner =
+                        Form.succeed 42
+
+                    form =
+                        Field.hiddenField (FieldId "secret") "hidden-value" inner
+                in
+                case Form.fill form Form.init of
+                    Valid output _ ->
+                        Expect.equal output 42
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- VALIDATION TESTS
+
+
+validationTests : Test
+validationTests =
+    describe "field validation"
+        [ test "validator error creates error on field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal (List.length f.errors) 1
+
+                            _ ->
+                                Expect.fail "Expected one field"
+        , test "parse function transforms output" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = String.toUpper
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "name", "hello" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "HELLO"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "disabled config flag sets field disabled" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = True
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.disabled True
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- FIELD METADATA
+
+
+fieldMetadataTests : Test
+fieldMetadataTests =
+    describe "field metadata"
+        [ test "label is preserved" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "My Label"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.label "My Label"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "placeholder is preserved" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = "Enter something"
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.placeholder "Enter something"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "pristine reflects field state" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update (InputChanged (FieldId "x") "val") Form.init
+                in
+                case Form.fill form model of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.pristine False
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "touched reflects field state" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update (FieldBlurred (FieldId "x")) Form.init
+                in
+                case Form.fill form model of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal f.touched True
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]

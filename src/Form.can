@@ -1,0 +1,679 @@
+module Form exposing
+    ( Form(..)
+    , FormResult(..)
+    , succeed
+    , append
+    , andThen
+    , optional
+    , disable
+    , map
+    , section
+    , FieldId(..)
+    , Error(..)
+    , SubmitStatus(..)
+    , FieldState
+    , ValidationStrategy(..)
+    , Model
+    , Msg(..)
+    , init
+    , update
+    , FilledForm(..)
+    , FilledField
+    , fill
+    , submit
+    , setSubmitting
+    , setSubmitted
+    , setFailed
+    , addErrors
+    , clearErrors
+    , reset
+    , setValues
+    , getFieldState
+    , getServerErrors
+    , fieldIdToString
+    , runValidator
+    , fail
+    , isSubmitted
+    , getSubmitStatus
+    )
+
+
+{-| Type-safe composable forms with validation, field state tracking, and
+headless rendering. Forms are defined declaratively using applicative composition
+(`succeed` + `append`), producing a typed output on successful validation.
+
+# Form Definition
+@docs Form, succeed, append, andThen, optional, disable, map, section
+
+# Types
+@docs FieldId, Error, SubmitStatus, FieldState, ValidationStrategy, Model, Msg
+
+# TEA Integration
+@docs init, update, FilledForm, FilledField, fill, submit
+
+# Submission Lifecycle
+@docs setSubmitting, setSubmitted, setFailed
+
+# Error Management
+@docs addErrors, clearErrors
+
+# Bulk Operations
+@docs reset, setValues
+
+# Utilities
+@docs getFieldState, fieldIdToString, runValidator, fail
+-}
+
+
+import Dict exposing (Dict)
+import Form.Validate as Validate
+
+
+-- TYPES
+
+
+{-| A form that reads field values from a `Model` and, on successful validation,
+produces a typed `output`. Forms compose applicatively with `succeed` and `append`.
+-}
+type Form output
+    = Form (Model -> FormResult output)
+
+
+{-| Internal result type for form filling. Tracks both the parsed output
+and the list of filled field metadata for rendering.
+-}
+type FormResult output
+    = FormOk output (List FilledField)
+    | FormErr (List FilledField)
+
+
+{-| Identifies a field within the form. Each field must have a unique `FieldId`.
+-}
+type FieldId
+    = FieldId String
+
+
+{-| A validation error associated with a field.
+-}
+type Error
+    = Error String
+
+
+{-| Lifecycle state of the form submission. Track this in your model to show
+loading states, success messages, or error messages.
+-}
+type SubmitStatus
+    = Idle
+    | Submitting
+    | Submitted
+    | Failed String
+
+
+{-| Per-field metadata tracked by the `Model`. Each field's state includes
+its current raw string value, whether it has been modified (pristine),
+whether it has lost focus (touched), and whether it is disabled.
+-}
+type alias FieldState =
+    { value : String
+    , pristine : Bool
+    , touched : Bool
+    , disabled : Bool
+    }
+
+
+{-| Controls when validation errors are shown to the user.
+
+  - `ValidateOnSubmit` -- errors shown only after form submission attempt
+  - `ValidateOnBlur` -- errors shown after field loses focus
+  - `ValidateOnChange` -- errors shown immediately as user types
+-}
+type ValidationStrategy
+    = ValidateOnSubmit
+    | ValidateOnBlur
+    | ValidateOnChange
+
+
+{-| Opaque model holding all raw field values and metadata. Store one `Model`
+in your application model for each form.
+-}
+type Model
+    = Model
+        { fields : Dict String FieldState
+        , serverErrors : Dict String (List Error)
+        , submitStatus : SubmitStatus
+        , submitted : Bool
+        }
+
+
+{-| Opaque message type for internal form events. Wrap this in your own Msg
+type and delegate to `Form.update`.
+-}
+type Msg
+    = InputChanged FieldId String
+    | FieldFocused FieldId
+    | FieldBlurred FieldId
+    | FormSubmitted
+
+
+{-| Result of filling (validating) a form against current values.
+-}
+type FilledForm output
+    = Valid output (List FilledField)
+    | Invalid (List FilledField)
+
+
+{-| Describes how a filled field should render, including its current value,
+errors, and state flags.
+-}
+type alias FilledField =
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , value : String
+    , errors : List Error
+    , showErrors : Bool
+    , disabled : Bool
+    , pristine : Bool
+    , touched : Bool
+    , fieldType : String
+    , sectionLabel : String
+    }
+
+
+-- FORM DEFINITION
+
+
+{-| Create a form that always succeeds with the given value. This is the
+starting point for building forms with applicative composition.
+
+    Form.succeed MyRecord
+        |> Form.append field1
+        |> Form.append field2
+-}
+succeed : output -> Form output
+succeed output =
+    Form (succeedHelper output)
+
+
+succeedHelper : output -> Model -> FormResult output
+succeedHelper output _ =
+    FormOk output []
+
+
+{-| Append a field to a form. The form on the right must produce a function,
+and the form on the left provides the next argument. This is the core of
+applicative composition.
+
+    Form.succeed LoginData
+        |> Form.append emailField
+        |> Form.append passwordField
+-}
+append : Form a -> Form (a -> b) -> Form b
+append (Form fillA) (Form fillFn) =
+    Form (appendHelper fillA fillFn)
+
+
+appendHelper : (Model -> FormResult a) -> (Model -> FormResult (a -> b)) -> Model -> FormResult b
+appendHelper fillA fillFn model =
+    let
+        resultFn =
+            fillFn model
+
+        resultA =
+            fillA model
+    in
+    combineResults resultFn resultA
+
+
+combineResults : FormResult (a -> b) -> FormResult a -> FormResult b
+combineResults resultFn resultA =
+    case resultFn of
+        FormOk fn fieldsFn ->
+            case resultA of
+                FormOk a fieldsA ->
+                    FormOk (fn a) (fieldsFn ++ fieldsA)
+
+                FormErr fieldsA ->
+                    FormErr (fieldsFn ++ fieldsA)
+
+        FormErr fieldsFn ->
+            case resultA of
+                FormOk _ fieldsA ->
+                    FormErr (fieldsFn ++ fieldsA)
+
+                FormErr fieldsA ->
+                    FormErr (fieldsFn ++ fieldsA)
+
+
+{-| Dependent composition. The output of the first form is passed to a
+function that produces a second form. Use sparingly -- prefer `succeed`
+and `append` for static form structure.
+
+    Form.succeed Tuple.pair
+        |> Form.append passwordField
+        |> Form.append confirmField
+        |> Form.andThen (\(pw, confirm) ->
+            if pw == confirm then
+                Form.succeed pw
+            else
+                Form.fail (Form.FieldId "confirm") "Passwords do not match"
+        )
+-}
+andThen : (a -> Form b) -> Form a -> Form b
+andThen fn (Form fillA) =
+    Form (andThenFormHelper fn fillA)
+
+
+andThenFormHelper : (a -> Form b) -> (Model -> FormResult a) -> Model -> FormResult b
+andThenFormHelper fn fillA model =
+    case fillA model of
+        FormOk a fieldsA ->
+            let
+                (Form fillB) =
+                    fn a
+
+                resultB =
+                    fillB model
+            in
+            case resultB of
+                FormOk b fieldsB ->
+                    FormOk b (fieldsA ++ fieldsB)
+
+                FormErr fieldsB ->
+                    FormErr (fieldsA ++ fieldsB)
+
+        FormErr fieldsA ->
+            FormErr fieldsA
+
+
+{-| Create a form that always fails with the given error on the given field.
+Useful in `andThen` for cross-field validation.
+-}
+fail : FieldId -> String -> Form a
+fail fieldId message =
+    Form (failHelper fieldId message)
+
+
+failHelper : FieldId -> String -> Model -> FormResult a
+failHelper fieldId message _ =
+    FormErr
+        [ { id = fieldId
+          , label = ""
+          , placeholder = ""
+          , value = ""
+          , errors = [ Error message ]
+          , showErrors = True
+          , disabled = False
+          , pristine = True
+          , touched = False
+          , fieldType = "hidden"
+          , sectionLabel = ""
+          }
+        ]
+
+
+{-| Make a form field optional. If the raw value is empty, produces `Nothing`.
+Otherwise validates normally and wraps in `Just`.
+-}
+optional : Form a -> Form (Maybe a)
+optional (Form fillA) =
+    Form (optionalHelper fillA)
+
+
+optionalHelper : (Model -> FormResult a) -> Model -> FormResult (Maybe a)
+optionalHelper fillA model =
+    case fillA model of
+        FormOk a fields ->
+            let
+                allEmpty =
+                    List.all isFieldEmpty fields
+            in
+            if allEmpty then
+                FormOk Nothing (List.map clearFieldErrors fields)
+            else
+                FormOk (Just a) fields
+
+        FormErr fields ->
+            let
+                allEmpty =
+                    List.all isFieldEmpty fields
+            in
+            if allEmpty then
+                FormOk Nothing (List.map clearFieldErrors fields)
+            else
+                FormErr fields
+
+
+isFieldEmpty : FilledField -> Bool
+isFieldEmpty f =
+    String.isEmpty f.value
+
+
+clearFieldErrors : FilledField -> FilledField
+clearFieldErrors field =
+    { field | errors = [], showErrors = False }
+
+
+{-| Disable or enable a form. When disabled, all fields in the form are
+marked as disabled and validation errors are hidden.
+-}
+disable : Bool -> Form a -> Form a
+disable isDisabled (Form fillA) =
+    Form (disableFormHelper isDisabled fillA)
+
+
+disableFormHelper : Bool -> (Model -> FormResult a) -> Model -> FormResult a
+disableFormHelper isDisabled fillA model =
+    case fillA model of
+        FormOk a fields ->
+            FormOk a (List.map (setFieldDisabled isDisabled) fields)
+
+        FormErr fields ->
+            if isDisabled then
+                FormErr (List.map (setFieldDisabled isDisabled) fields)
+            else
+                FormErr fields
+
+
+setFieldDisabled : Bool -> FilledField -> FilledField
+setFieldDisabled isDisabled field =
+    { field | disabled = isDisabled, showErrors = not isDisabled && field.showErrors }
+
+
+{-| Transform the output of a form.
+
+    Form.succeed identity
+        |> Form.append nameField
+        |> Form.map String.toUpper
+-}
+map : (a -> b) -> Form a -> Form b
+map fn (Form fillA) =
+    Form (mapFormHelper fn fillA)
+
+
+mapFormHelper : (a -> b) -> (Model -> FormResult a) -> Model -> FormResult b
+mapFormHelper fn fillA model =
+    case fillA model of
+        FormOk a fields ->
+            FormOk (fn a) fields
+
+        FormErr fields ->
+            FormErr fields
+
+
+{-| Wrap a form in a named section. This sets the `sectionLabel` on all
+fields within, which renderers can use to group fields visually.
+-}
+section : String -> Form output -> Form output
+section label (Form fillA) =
+    Form (sectionFormHelper label fillA)
+
+
+sectionFormHelper : String -> (Model -> FormResult output) -> Model -> FormResult output
+sectionFormHelper label fillA model =
+    case fillA model of
+        FormOk a fields ->
+            FormOk a (List.map (setSectionLabel label) fields)
+
+        FormErr fields ->
+            FormErr (List.map (setSectionLabel label) fields)
+
+
+setSectionLabel : String -> FilledField -> FilledField
+setSectionLabel label field =
+    { field | sectionLabel = label }
+
+
+-- TEA INTEGRATION
+
+
+{-| Create an initial empty form model. All fields start with empty string
+values, pristine and untouched.
+-}
+init : Model
+init =
+    Model
+        { fields = Dict.empty
+        , serverErrors = Dict.empty
+        , submitStatus = Idle
+        , submitted = False
+        }
+
+
+{-| Update the form model in response to a form message. Delegate to this
+from your own update function.
+
+    FormMsg formMsg ->
+        ( { model | formModel = Form.update formMsg model.formModel }
+        , Cmd.none
+        )
+-}
+update : Msg -> Model -> Model
+update msg (Model model) =
+    case msg of
+        InputChanged (FieldId fieldId) newValue ->
+            let
+                currentState =
+                    getFieldStateInternal fieldId model.fields
+
+                newState =
+                    { currentState
+                        | value = newValue
+                        , pristine = False
+                    }
+            in
+            Model { model | fields = Dict.insert fieldId newState model.fields }
+
+        FieldFocused _ ->
+            Model model
+
+        FieldBlurred (FieldId fieldId) ->
+            let
+                currentState =
+                    getFieldStateInternal fieldId model.fields
+
+                newState =
+                    { currentState | touched = True }
+            in
+            Model { model | fields = Dict.insert fieldId newState model.fields }
+
+        FormSubmitted ->
+            let
+                touchAll =
+                    Dict.map (\_ state -> { state | touched = True }) model.fields
+            in
+            Model { model | fields = touchAll, submitted = True }
+
+
+getFieldStateInternal : String -> Dict String FieldState -> FieldState
+getFieldStateInternal fieldId fields =
+    case Dict.get fieldId fields of
+        Just state ->
+            state
+
+        Nothing ->
+            { value = ""
+            , pristine = True
+            , touched = False
+            , disabled = False
+            }
+
+
+{-| Fill (validate) a form against the current model. Returns `Valid` with
+the parsed output if all validators pass, or `Invalid` with field metadata
+for rendering errors.
+-}
+fill : Form output -> Model -> FilledForm output
+fill (Form fillFn) model =
+    case fillFn model of
+        FormOk output fields ->
+            Valid output fields
+
+        FormErr fields ->
+            Invalid fields
+
+
+{-| Try to submit the form. Returns `Just output` if validation passes,
+or `Nothing` if there are validation errors.
+-}
+submit : Form output -> Model -> Maybe output
+submit form model =
+    case fill form model of
+        Valid output _ ->
+            Just output
+
+        Invalid _ ->
+            Nothing
+
+
+-- SUBMISSION LIFECYCLE
+
+
+{-| Mark the form as currently submitting. Use after initiating an HTTP request.
+-}
+setSubmitting : Model -> Model
+setSubmitting (Model model) =
+    Model { model | submitStatus = Submitting }
+
+
+{-| Mark the form as successfully submitted.
+-}
+setSubmitted : Model -> Model
+setSubmitted (Model model) =
+    Model { model | submitStatus = Submitted }
+
+
+{-| Mark the form as having failed submission with the given error message.
+-}
+setFailed : String -> Model -> Model
+setFailed message (Model model) =
+    Model { model | submitStatus = Failed message }
+
+
+-- ERROR MANAGEMENT
+
+
+{-| Add server-side validation errors to the form model. These errors
+are merged with client-side validation errors and displayed alongside them.
+-}
+addErrors : List ( FieldId, Error ) -> Model -> Model
+addErrors errors (Model model) =
+    let
+        newServerErrors =
+            List.foldl
+                (\( FieldId fieldId, err ) acc ->
+                    let
+                        existing =
+                            case Dict.get fieldId acc of
+                                Just errs ->
+                                    errs
+
+                                Nothing ->
+                                    []
+                    in
+                    Dict.insert fieldId (existing ++ [ err ]) acc
+                )
+                model.serverErrors
+                errors
+    in
+    Model { model | serverErrors = newServerErrors }
+
+
+{-| Clear all server-side validation errors from the form model.
+-}
+clearErrors : Model -> Model
+clearErrors (Model model) =
+    Model { model | serverErrors = Dict.empty }
+
+
+-- BULK OPERATIONS
+
+
+{-| Reset the form model to its initial state. All field values, flags,
+and errors are cleared.
+-}
+reset : Model -> Model
+reset _ =
+    init
+
+
+{-| Set multiple field values at once. Useful for pre-populating forms
+with existing data.
+
+    Form.setValues
+        [ ( Form.FieldId "name", "Alice" )
+        , ( Form.FieldId "email", "alice@example.com" )
+        ]
+        Form.init
+-}
+setValues : List ( FieldId, String ) -> Model -> Model
+setValues values (Model model) =
+    let
+        newFields =
+            List.foldl
+                (\( FieldId fieldId, value ) acc ->
+                    let
+                        currentState =
+                            getFieldStateInternal fieldId acc
+
+                        newState =
+                            { currentState | value = value }
+                    in
+                    Dict.insert fieldId newState acc
+                )
+                model.fields
+                values
+    in
+    Model { model | fields = newFields }
+
+
+-- UTILITIES
+
+
+{-| Get the current state of a field by its `FieldId`. Returns a default
+empty state if the field has not been interacted with.
+-}
+getFieldState : FieldId -> Model -> FieldState
+getFieldState (FieldId fieldId) (Model model) =
+    getFieldStateInternal fieldId model.fields
+
+
+{-| Convert a `FieldId` to its underlying `String` representation.
+-}
+fieldIdToString : FieldId -> String
+fieldIdToString (FieldId str) =
+    str
+
+
+{-| Run a `Validator` against a raw value, returning the `Result`.
+This is useful for building custom field types.
+-}
+runValidator : Validate.Validator raw parsed -> raw -> Result String parsed
+runValidator (Validate.Validator fn) raw =
+    fn raw
+
+
+{-| Get the submit status from the model.
+-}
+getSubmitStatus : Model -> SubmitStatus
+getSubmitStatus (Model model) =
+    model.submitStatus
+
+
+{-| Check whether the form has been submitted at least once.
+-}
+isSubmitted : Model -> Bool
+isSubmitted (Model model) =
+    model.submitted
+
+
+{-| Get server errors for a field.
+-}
+getServerErrors : FieldId -> Model -> List Error
+getServerErrors (FieldId fieldId) (Model model) =
+    case Dict.get fieldId model.serverErrors of
+        Just errs ->
+            errs
+
+        Nothing ->
+            []

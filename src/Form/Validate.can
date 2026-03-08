@@ -1,0 +1,504 @@
+module Form.Validate exposing
+    ( Validator(..)
+    , required
+    , requiredBool
+    , minLength
+    , maxLength
+    , pattern
+    , email
+    , url
+    , int
+    , float
+    , min
+    , max
+    , between
+    , succeed
+    , fail
+    , map
+    , andThen
+    , mapError
+    , oneOf
+    , all
+    , custom
+    , fromMaybe
+    , fromResult
+    )
+
+
+{-| Validators for form fields. A `Validator` transforms a raw value into a
+parsed value or fails with an error message. Validators compose with `andThen`
+and combine with `all` and `oneOf`.
+
+# Primitive Validators
+@docs Validator, required, requiredBool
+
+# String Validators
+@docs minLength, maxLength, pattern, email, url
+
+# Numeric Validators
+@docs int, float, min, max, between
+
+# Composition
+@docs succeed, fail, map, andThen, mapError
+
+# Combining
+@docs oneOf, all
+
+# Custom
+@docs custom, fromMaybe, fromResult
+-}
+
+
+import Regex
+
+
+{-| A validator that transforms a raw value into a parsed value, or fails
+with an error message string. Validators are composable: chain them with
+`andThen` to build pipelines, or combine with `all` and `oneOf`.
+-}
+type Validator raw parsed
+    = Validator (raw -> Result String parsed)
+
+
+{-| A validator that always succeeds with the given value, ignoring its input.
+Useful as a starting point for building validators.
+
+    succeed "hello" -- always produces Ok "hello"
+-}
+succeed : parsed -> Validator raw parsed
+succeed value =
+    Validator (succeedHelper value)
+
+
+succeedHelper : parsed -> raw -> Result String parsed
+succeedHelper value _ =
+    Ok value
+
+
+{-| A validator that always fails with the given error message.
+
+    fail "Something went wrong" -- always produces Err "Something went wrong"
+-}
+fail : String -> Validator raw parsed
+fail message =
+    Validator (failHelper message)
+
+
+failHelper : String -> raw -> Result String parsed
+failHelper message _ =
+    Err message
+
+
+{-| Create a validator from a function that returns a `Result`.
+
+    positiveInt : Validator String Int
+    positiveInt =
+        custom (\s ->
+            case String.toInt s of
+                Just n ->
+                    if n > 0 then Ok n else Err "Must be positive"
+                Nothing ->
+                    Err "Must be an integer"
+        )
+-}
+custom : (raw -> Result String parsed) -> Validator raw parsed
+custom fn =
+    Validator fn
+
+
+{-| Transform the output of a validator. If the validator fails, the error
+passes through unchanged.
+
+    int |> map (\n -> n * 2)
+-}
+map : (a -> b) -> Validator raw a -> Validator raw b
+map fn (Validator validate) =
+    Validator (mapHelper fn validate)
+
+
+mapHelper : (a -> b) -> (raw -> Result String a) -> raw -> Result String b
+mapHelper fn validate raw =
+    case validate raw of
+        Ok a ->
+            Ok (fn a)
+
+        Err err ->
+            Err err
+
+
+{-| Chain validators. The output of the first validator is fed as the raw
+input of the function that produces the second validator. This enables
+dependent validation where later validators depend on earlier results.
+
+    required |> andThen (\s -> minLength 3)
+-}
+andThen : (a -> Validator raw b) -> Validator raw a -> Validator raw b
+andThen fn (Validator validate) =
+    Validator (andThenHelper fn validate)
+
+
+andThenHelper : (a -> Validator raw b) -> (raw -> Result String a) -> raw -> Result String b
+andThenHelper fn validate raw =
+    case validate raw of
+        Ok a ->
+            let
+                (Validator nextValidate) =
+                    fn a
+            in
+            nextValidate raw
+
+        Err err ->
+            Err err
+
+
+{-| Transform the error message of a validator. If the validator succeeds,
+the success value passes through unchanged.
+
+    required |> mapError (\_ -> "This field cannot be empty")
+-}
+mapError : (String -> String) -> Validator raw a -> Validator raw a
+mapError fn (Validator validate) =
+    Validator (mapErrorHelper fn validate)
+
+
+mapErrorHelper : (String -> String) -> (raw -> Result String a) -> raw -> Result String a
+mapErrorHelper fn validate raw =
+    case validate raw of
+        Ok a ->
+            Ok a
+
+        Err err ->
+            Err (fn err)
+
+
+{-| Validate that a string is not empty. Returns the trimmed string on success.
+
+    required -- Err "This field is required" for ""
+              -- Ok "hello" for "  hello  "
+-}
+required : Validator String String
+required =
+    Validator requiredHelper
+
+
+requiredHelper : String -> Result String String
+requiredHelper str =
+    let
+        trimmed =
+            String.trim str
+    in
+    if String.isEmpty trimmed then
+        Err "This field is required"
+    else
+        Ok trimmed
+
+
+{-| Validate that a boolean is True. Useful for "agree to terms" checkboxes.
+
+    requiredBool -- Err "This field is required" for False
+                 -- Ok True for True
+-}
+requiredBool : Validator Bool Bool
+requiredBool =
+    Validator requiredBoolHelper
+
+
+requiredBoolHelper : Bool -> Result String Bool
+requiredBoolHelper b =
+    if b then
+        Ok True
+    else
+        Err "This field is required"
+
+
+{-| Validate that a string has at least the given number of characters.
+
+    minLength 3 -- Err for "ab", Ok "abc" for "abc"
+-}
+minLength : Int -> Validator String String
+minLength n =
+    Validator (minLengthHelper n)
+
+
+minLengthHelper : Int -> String -> Result String String
+minLengthHelper n str =
+    if String.length str >= n then
+        Ok str
+    else
+        Err ("Must be at least " ++ String.fromInt n ++ " characters")
+
+
+{-| Validate that a string has at most the given number of characters.
+
+    maxLength 10 -- Err for "12345678901", Ok "short" for "short"
+-}
+maxLength : Int -> Validator String String
+maxLength n =
+    Validator (maxLengthHelper n)
+
+
+maxLengthHelper : Int -> String -> Result String String
+maxLengthHelper n str =
+    if String.length str <= n then
+        Ok str
+    else
+        Err ("Must be at most " ++ String.fromInt n ++ " characters")
+
+
+{-| Validate that a string matches a regular expression pattern.
+
+    pattern someRegex -- Err if string doesn't match
+-}
+pattern : Regex.Regex -> Validator String String
+pattern regex =
+    Validator (patternHelper regex)
+
+
+patternHelper : Regex.Regex -> String -> Result String String
+patternHelper regex str =
+    if Regex.contains regex str then
+        Ok str
+    else
+        Err "Does not match the required pattern"
+
+
+{-| Validate that a string looks like an email address. Uses a simple but
+practical regex check: requires an `@` with characters on both sides.
+
+    email -- Ok "user@example.com" for "user@example.com"
+          -- Err for "not-an-email"
+-}
+email : Validator String String
+email =
+    Validator emailHelper
+
+
+emailHelper : String -> Result String String
+emailHelper str =
+    let
+        emailRegex =
+            Regex.fromString "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+    in
+    case emailRegex of
+        Just regex ->
+            if Regex.contains regex str then
+                Ok str
+            else
+                Err "Must be a valid email address"
+
+        Nothing ->
+            Err "Must be a valid email address"
+
+
+{-| Validate that a string looks like a URL. Checks for http:// or https://
+prefix followed by a domain.
+
+    url -- Ok "https://example.com" for "https://example.com"
+        -- Err for "not a url"
+-}
+url : Validator String String
+url =
+    Validator urlHelper
+
+
+urlHelper : String -> Result String String
+urlHelper str =
+    let
+        urlRegex =
+            Regex.fromString "^https?://[^\\s/$.?#].[^\\s]*$"
+    in
+    case urlRegex of
+        Just regex ->
+            if Regex.contains regex str then
+                Ok str
+            else
+                Err "Must be a valid URL"
+
+        Nothing ->
+            Err "Must be a valid URL"
+
+
+{-| Parse a string into an `Int`. Fails if the string is not a valid integer.
+
+    int -- Ok 42 for "42"
+        -- Err for "abc"
+-}
+int : Validator String Int
+int =
+    Validator intHelper
+
+
+intHelper : String -> Result String Int
+intHelper str =
+    case String.toInt str of
+        Just n ->
+            Ok n
+
+        Nothing ->
+            Err "Must be a whole number"
+
+
+{-| Parse a string into a `Float`. Fails if the string is not a valid number.
+
+    float -- Ok 3.14 for "3.14"
+          -- Err for "abc"
+-}
+float : Validator String Float
+float =
+    Validator floatHelper
+
+
+floatHelper : String -> Result String Float
+floatHelper str =
+    case String.toFloat str of
+        Just n ->
+            Ok n
+
+        Nothing ->
+            Err "Must be a number"
+
+
+{-| Validate that a `Float` is at least the given minimum value.
+
+    min 0 -- Err for -1.0, Ok 0.0 for 0.0
+-}
+min : Float -> Validator Float Float
+min minVal =
+    Validator (minHelper minVal)
+
+
+minHelper : Float -> Float -> Result String Float
+minHelper minVal n =
+    if n >= minVal then
+        Ok n
+    else
+        Err ("Must be at least " ++ String.fromFloat minVal)
+
+
+{-| Validate that a `Float` is at most the given maximum value.
+
+    max 100 -- Err for 101.0, Ok 100.0 for 100.0
+-}
+max : Float -> Validator Float Float
+max maxVal =
+    Validator (maxHelper maxVal)
+
+
+maxHelper : Float -> Float -> Result String Float
+maxHelper maxVal n =
+    if n <= maxVal then
+        Ok n
+    else
+        Err ("Must be at most " ++ String.fromFloat maxVal)
+
+
+{-| Validate that a `Float` is between two values (inclusive).
+
+    between 0 100 -- Ok 50 for 50, Err for -1 or 101
+-}
+between : Float -> Float -> Validator Float Float
+between minVal maxVal =
+    Validator (betweenHelper minVal maxVal)
+
+
+betweenHelper : Float -> Float -> Float -> Result String Float
+betweenHelper minVal maxVal n =
+    if n >= minVal && n <= maxVal then
+        Ok n
+    else
+        Err ("Must be between " ++ String.fromFloat minVal ++ " and " ++ String.fromFloat maxVal)
+
+
+{-| Try multiple validators in order. Returns the result of the first one
+that succeeds. If all fail, returns the error from the last validator.
+
+    oneOf [ int |> map toFloat, float ]
+-}
+oneOf : List (Validator raw a) -> Validator raw a
+oneOf validators =
+    Validator (oneOfEntryHelper validators)
+
+
+oneOfEntryHelper : List (Validator raw a) -> raw -> Result String a
+oneOfEntryHelper validators raw =
+    oneOfHelper raw validators (Err "No validators provided")
+
+
+oneOfHelper : raw -> List (Validator raw a) -> Result String a -> Result String a
+oneOfHelper raw validators lastErr =
+    case validators of
+        [] ->
+            lastErr
+
+        (Validator validate) :: rest ->
+            case validate raw of
+                Ok a ->
+                    Ok a
+
+                Err err ->
+                    oneOfHelper raw rest (Err err)
+
+
+{-| Run all validators and return the result. Each validator receives the
+output of the previous one. All must pass for the result to be `Ok`.
+
+    all [ minLength 3, maxLength 20 ]
+-}
+all : List (Validator a a) -> Validator a a
+all validators =
+    Validator (allEntryHelper validators)
+
+
+allEntryHelper : List (Validator a a) -> a -> Result String a
+allEntryHelper validators raw =
+    allHelper raw validators
+
+
+allHelper : a -> List (Validator a a) -> Result String a
+allHelper value validators =
+    case validators of
+        [] ->
+            Ok value
+
+        (Validator validate) :: rest ->
+            case validate value of
+                Ok newValue ->
+                    allHelper newValue rest
+
+                Err err ->
+                    Err err
+
+
+{-| Convert a `Maybe` value into a validated value. Fails with the given
+error message if the value is `Nothing`.
+
+    fromMaybe "Required" -- Ok x for Just x, Err "Required" for Nothing
+-}
+fromMaybe : String -> Validator (Maybe a) a
+fromMaybe errorMsg =
+    Validator (fromMaybeHelper errorMsg)
+
+
+fromMaybeHelper : String -> Maybe a -> Result String a
+fromMaybeHelper errorMsg maybeVal =
+    case maybeVal of
+        Just a ->
+            Ok a
+
+        Nothing ->
+            Err errorMsg
+
+
+{-| Convert a `Result String a` value into a validated value. Passes through
+the error if the value is `Err`.
+
+    fromResult -- Ok x for Ok x, Err msg for Err msg
+-}
+fromResult : Validator (Result String a) a
+fromResult =
+    Validator fromResultHelper
+
+
+fromResultHelper : Result String a -> Result String a
+fromResultHelper result =
+    result

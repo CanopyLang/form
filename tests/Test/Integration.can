@@ -1,0 +1,823 @@
+module Test.Integration exposing (main, tests)
+
+import Basics exposing (..)
+import Maybe exposing (Maybe(..))
+import Result exposing (Result(..))
+import Form exposing (Form(..), FormResult(..), FieldId(..), Error(..), SubmitStatus(..), ValidationStrategy(..), Msg(..), FilledForm(..), FilledField)
+import Form.Field as Field
+import Form.Validate as Validate exposing (Validator(..))
+import Form.View as View
+import Regex
+import Test exposing (..)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Integration"
+        [ loginFormTests
+        , validatorThroughFieldTests
+        , complexFormTests
+        , serverErrorIntegrationTests
+        , fullLifecycleTests
+        ]
+
+
+type alias LoginData =
+    { email : String
+    , password : String
+    }
+
+
+loginForm : Form LoginData
+loginForm =
+    Form.succeed LoginData
+        |> Form.append
+            (Field.emailField
+                { id = FieldId "email"
+                , label = "Email"
+                , placeholder = "you@example.com"
+                , disabled = False
+                , validator = Validate.required |> Validate.andThen (\_ -> Validate.email)
+                , parse = identity
+                }
+            )
+        |> Form.append
+            (Field.passwordField
+                { id = FieldId "password"
+                , label = "Password"
+                , placeholder = ""
+                , disabled = False
+                , validator = Validate.required |> Validate.andThen (\_ -> Validate.minLength 8)
+                , parse = identity
+                }
+            )
+
+
+
+-- LOGIN FORM
+
+
+loginFormTests : Test
+loginFormTests =
+    describe "login form"
+        [ test "valid login succeeds" <|
+            \() ->
+                let
+                    model =
+                        Form.setValues
+                            [ ( FieldId "email", "user@example.com" )
+                            , ( FieldId "password", "password123" )
+                            ]
+                            Form.init
+                in
+                case Form.submit loginForm model of
+                    Just data ->
+                        Expect.equal ( data.email, data.password ) ( "user@example.com", "password123" )
+
+                    Nothing ->
+                        Expect.fail "Expected valid submission"
+        , test "empty email fails" <|
+            \() ->
+                let
+                    model =
+                        Form.setValues
+                            [ ( FieldId "email", "" )
+                            , ( FieldId "password", "password123" )
+                            ]
+                            Form.init
+                in
+                Expect.equal (Form.submit loginForm model) Nothing
+        , test "short password fails" <|
+            \() ->
+                let
+                    model =
+                        Form.setValues
+                            [ ( FieldId "email", "user@example.com" )
+                            , ( FieldId "password", "short" )
+                            ]
+                            Form.init
+                in
+                Expect.equal (Form.submit loginForm model) Nothing
+        , test "invalid email fails" <|
+            \() ->
+                let
+                    model =
+                        Form.setValues
+                            [ ( FieldId "email", "not-an-email" )
+                            , ( FieldId "password", "password123" )
+                            ]
+                            Form.init
+                in
+                Expect.equal (Form.submit loginForm model) Nothing
+        , test "both empty fails" <|
+            \() ->
+                Expect.equal (Form.submit loginForm Form.init) Nothing
+        ]
+
+
+
+-- VALIDATOR THROUGH FIELD
+
+
+validatorThroughFieldTests : Test
+validatorThroughFieldTests =
+    describe "validators through fields"
+        [ test "required validator through text field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "hello" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "hello"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "minLength validator through text field fails" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.minLength 5
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "ab" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid _ ->
+                        Expect.pass
+        , test "maxLength validator through text field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.maxLength 3
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "ab" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "ab"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "int validator through number field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.numberField
+                                    { id = FieldId "n"
+                                    , label = "N"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.int
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "n", "42" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output 42
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "float validator through number field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.numberField
+                                    { id = FieldId "n"
+                                    , label = "N"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.float
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "n", "3.14" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output 3.14
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "email validator through email field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.emailField
+                                    { id = FieldId "e"
+                                    , label = "E"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.email
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "e", "test@test.com" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "test@test.com"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "url validator" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "u"
+                                    , label = "URL"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.url
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "u", "https://example.com" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "https://example.com"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "pattern validator through field" <|
+            \() ->
+                let
+                    regex =
+                        Maybe.withDefault Regex.never (Regex.fromString "^[0-9]+$")
+
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "zip"
+                                    , label = "ZIP"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.pattern regex
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "zip", "12345" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "12345"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "between validator" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.numberField
+                                    { id = FieldId "v"
+                                    , label = "V"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator =
+                                        Validate.float
+                                            |> Validate.andThen (\_ -> Validate.custom (\s ->
+                                                case String.toFloat s of
+                                                    Just f ->
+                                                        if f >= 0 && f <= 100 then Ok f else Err "Out of range"
+                                                    Nothing ->
+                                                        Err "Not a number"
+                                            ))
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "v", "50" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output 50.0
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "mapError through field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required |> Validate.mapError (\_ -> "Custom msg")
+                                    , parse = identity
+                                    }
+                                )
+                in
+                case Form.fill form Form.init of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid fields ->
+                        case fields of
+                            [ f ] ->
+                                case f.errors of
+                                    [ Error msg ] ->
+                                        Expect.equal msg "Custom msg"
+
+                                    _ ->
+                                        Expect.fail "Expected one error"
+
+                            _ ->
+                                Expect.fail "Expected one field"
+        , test "map through field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required |> Validate.map String.toUpper
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "hello" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "HELLO"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "all validator through field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.all [ Validate.minLength 2, Validate.maxLength 10 ]
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "hello" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "hello"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "oneOf validator through field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.oneOf [ Validate.fail "nope", Validate.custom Ok ]
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "val" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output "val"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "fromMaybe validator" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom (\s -> Ok (String.toInt s))
+                                    , parse = Maybe.withDefault 0
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "42" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output 42
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        ]
+
+
+
+-- COMPLEX FORMS
+
+
+complexFormTests : Test
+complexFormTests =
+    describe "complex forms"
+        [ test "form with section and optional" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed Tuple.pair
+                            |> Form.append
+                                (Form.section "Required"
+                                    (Field.textField
+                                        { id = FieldId "name"
+                                        , label = "Name"
+                                        , placeholder = ""
+                                        , disabled = False
+                                        , validator = Validate.required
+                                        , parse = identity
+                                        }
+                                    )
+                                )
+                            |> Form.append
+                                (Form.section "Optional"
+                                    (Field.textField
+                                        { id = FieldId "notes"
+                                        , label = "Notes"
+                                        , placeholder = ""
+                                        , disabled = False
+                                        , validator = Validate.required
+                                        , parse = identity
+                                        }
+                                        |> Form.optional
+                                        |> Form.map (Maybe.withDefault "")
+                                    )
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "name", "Alice" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output _ ->
+                        Expect.equal output ( "Alice", "" )
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "disabled form still validates" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                            |> Form.disable True
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "hello" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid output fields ->
+                        Expect.equal
+                            ( output, List.all .disabled fields )
+                            ( "hello", True )
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid"
+        , test "form.andThen cross-field validation" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed Tuple.pair
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "pw"
+                                    , label = "Password"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "confirm"
+                                    , label = "Confirm"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+                            |> Form.andThen (\( pw, confirm ) ->
+                                if pw == confirm then
+                                    Form.succeed pw
+                                else
+                                    Form.fail (FieldId "confirm") "Passwords do not match"
+                            )
+
+                    modelOk =
+                        Form.setValues
+                            [ ( FieldId "pw", "pass1234" )
+                            , ( FieldId "confirm", "pass1234" )
+                            ]
+                            Form.init
+
+                    modelFail =
+                        Form.setValues
+                            [ ( FieldId "pw", "pass1234" )
+                            , ( FieldId "confirm", "different" )
+                            ]
+                            Form.init
+                in
+                case ( Form.submit form modelOk, Form.submit form modelFail ) of
+                    ( Just pw, Nothing ) ->
+                        Expect.equal pw "pass1234"
+
+                    _ ->
+                        Expect.fail "Expected Ok for matching, Nothing for mismatched"
+        ]
+
+
+
+-- SERVER ERROR INTEGRATION
+
+
+serverErrorIntegrationTests : Test
+serverErrorIntegrationTests =
+    describe "server error integration"
+        [ test "server errors show on field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "email"
+                                    , label = "Email"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "email", "taken@test.com" ) ] Form.init
+                            |> Form.addErrors [ ( FieldId "email", Error "Email already taken" ) ]
+                in
+                case Form.fill form model of
+                    Valid _ fields ->
+                        case fields of
+                            [ f ] ->
+                                Expect.equal (List.length f.errors) 1
+
+                            _ ->
+                                Expect.fail "Expected one field"
+
+                    Invalid _ ->
+                        Expect.fail "Expected Valid (validation passes, only server error)"
+        , test "server errors merge with validation errors" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "email"
+                                    , label = "Email"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.addErrors [ ( FieldId "email", Error "Server error" ) ] Form.init
+                in
+                case Form.fill form model of
+                    Valid _ _ ->
+                        Expect.fail "Expected Invalid"
+
+                    Invalid fields ->
+                        case fields of
+                            [ f ] ->
+                                -- validation error + server error
+                                Expect.equal (List.length f.errors) 2
+
+                            _ ->
+                                Expect.fail "Expected one field"
+        ]
+
+
+
+-- FULL LIFECYCLE
+
+
+fullLifecycleTests : Test
+fullLifecycleTests =
+    describe "full lifecycle"
+        [ test "form lifecycle: init -> input -> blur -> submit" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.init
+                            |> Form.update (InputChanged (FieldId "name") "Alice")
+                            |> Form.update (FieldBlurred (FieldId "name"))
+                            |> Form.update FormSubmitted
+                in
+                case Form.submit form model of
+                    Just output ->
+                        Expect.equal output "Alice"
+
+                    Nothing ->
+                        Expect.fail "Expected valid submission"
+        , test "form lifecycle with submit status" <|
+            \() ->
+                let
+                    model =
+                        Form.init
+                            |> Form.setSubmitting
+
+                    status1 =
+                        Form.getSubmitStatus model
+
+                    model2 =
+                        Form.setSubmitted model
+
+                    status2 =
+                        Form.getSubmitStatus model2
+                in
+                Expect.equal ( status1, status2 ) ( Submitting, Submitted )
+        , test "form lifecycle with failure" <|
+            \() ->
+                let
+                    model =
+                        Form.init
+                            |> Form.setSubmitting
+                            |> Form.setFailed "Network error"
+
+                    status =
+                        Form.getSubmitStatus model
+                in
+                Expect.equal status (Failed "Network error")
+        , test "reset then use form" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "x", "hello" ) ] Form.init
+                            |> Form.setSubmitting
+                            |> Form.reset
+
+                    state =
+                        Form.getFieldState (FieldId "x") model
+                in
+                Expect.equal ( state.value, Form.getSubmitStatus model ) ( "", Idle )
+        , test "view filledFields with ValidateOnChange strategy" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update (InputChanged (FieldId "x") "v") Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnChange
+                in
+                case fields of
+                    [ f ] ->
+                        -- not pristine, and has no errors (value is "v" which passes required)
+                        Expect.equal f.showErrors False
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        ]

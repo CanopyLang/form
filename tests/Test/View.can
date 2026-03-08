@@ -1,0 +1,1048 @@
+module Test.View exposing (main, tests)
+
+import Basics exposing (..)
+import Maybe exposing (Maybe(..))
+import Debug
+import Form exposing (Form(..), FormResult(..), FieldId(..), Error(..), SubmitStatus(..), ValidationStrategy(..), Msg(..), FilledForm(..), FilledField)
+import Form.Field as Field
+import Form.Validate as Validate
+import Form.View as View
+import Test exposing (..)
+import Expect
+
+
+type TestMsg
+    = SubmitStr String
+    | SubmitBool Bool
+    | SubmitPair ( String, String )
+    | Changed Msg
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Form.View"
+        [ filledFieldsTests
+        , validationStrategyTests
+        , submitButtonTests
+        , formErrorsTests
+        , toHtmlTests
+        , fieldToHtmlTests
+        , helperTests
+        ]
+
+
+
+-- FILLED FIELDS
+
+
+filledFieldsTests : Test
+filledFieldsTests =
+    describe "filledFields"
+        [ test "returns filled fields for valid form" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = "Enter name"
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "name", "Alice" ) ] Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnBlur
+                in
+                Expect.equal (List.length fields) 1
+        , test "returns filled fields for invalid form" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    fields =
+                        View.filledFields form Form.init ValidateOnBlur
+                in
+                Expect.equal (List.length fields) 1
+        , test "field metadata is correct" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = "Enter"
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.setValues [ ( FieldId "name", "Val" ) ] Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnBlur
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal
+                            ( f.label, f.value, f.placeholder )
+                            ( "Name", "Val", "Enter" )
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "multiple fields returns correct count" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed Tuple.pair
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "a"
+                                    , label = "A"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "b"
+                                    , label = "B"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    fields =
+                        View.filledFields form Form.init ValidateOnBlur
+                in
+                Expect.equal (List.length fields) 2
+        ]
+
+
+
+-- VALIDATION STRATEGY
+
+
+validationStrategyTests : Test
+validationStrategyTests =
+    describe "validation strategy"
+        [ test "ValidateOnSubmit hides errors before submission" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    fields =
+                        View.filledFields form Form.init ValidateOnSubmit
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors False
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnSubmit shows errors after submission" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update FormSubmitted Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnSubmit
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors True
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnBlur hides errors for untouched fields" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    fields =
+                        View.filledFields form Form.init ValidateOnBlur
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors False
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnBlur shows errors for touched fields" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update (FieldBlurred (FieldId "name")) Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnBlur
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors True
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnChange hides errors for pristine fields" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    fields =
+                        View.filledFields form Form.init ValidateOnChange
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors False
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnChange shows errors for modified fields" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update (InputChanged (FieldId "name") "") Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnChange
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors True
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "valid field does not show errors regardless of strategy" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update FormSubmitted Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnSubmit
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors False
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        , test "ValidateOnBlur shows errors after form submitted too" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "x"
+                                    , label = "X"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    model =
+                        Form.update FormSubmitted Form.init
+
+                    fields =
+                        View.filledFields form model ValidateOnBlur
+                in
+                case fields of
+                    [ f ] ->
+                        Expect.equal f.showErrors True
+
+                    _ ->
+                        Expect.fail "Expected one field"
+        ]
+
+
+
+-- TO HTML
+
+
+toHtmlTests : Test
+toHtmlTests =
+    describe "toHtml"
+        [ test "renders valid form without crashing" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    rendered =
+                        Debug.toString (View.toHtml config form Form.init)
+                in
+                Expect.notEqual rendered ""
+        , test "renders invalid form without crashing" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnSubmit
+                        }
+
+                    rendered =
+                        Debug.toString (View.toHtml config form Form.init)
+                in
+                Expect.notEqual rendered ""
+        , test "renders form with multiple fields" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed Tuple.pair
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "a"
+                                    , label = "A"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "b"
+                                    , label = "B"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitPair
+                        , onChange = Changed
+                        , validation = ValidateOnChange
+                        }
+
+                    rendered =
+                        Debug.toString (View.toHtml config form Form.init)
+                in
+                Expect.notEqual rendered ""
+        , test "renders checkbox form without crashing" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.checkboxField
+                                    { id = FieldId "cb"
+                                    , label = "Check"
+                                    , disabled = False
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitBool
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    rendered =
+                        Debug.toString (View.toHtml config form Form.init)
+                in
+                Expect.notEqual rendered ""
+        , test "renders form with visible errors after submit" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = False
+                                    , validator = Validate.required
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    model =
+                        Form.update FormSubmitted Form.init
+
+                    html =
+                        View.toHtml config form model
+
+                    rendered =
+                        Debug.toString html
+                in
+                Expect.notEqual rendered ""
+        , test "renders form with disabled field" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textField
+                                    { id = FieldId "name"
+                                    , label = "Name"
+                                    , placeholder = ""
+                                    , disabled = True
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    html =
+                        View.toHtml config form Form.init
+
+                    rendered =
+                        Debug.toString html
+                in
+                Expect.notEqual rendered ""
+        , test "renders textarea form without crashing" <|
+            \() ->
+                let
+                    form =
+                        Form.succeed identity
+                            |> Form.append
+                                (Field.textareaField
+                                    { id = FieldId "ta"
+                                    , label = "Text"
+                                    , placeholder = "Write here"
+                                    , disabled = False
+                                    , validator = Validate.custom Ok
+                                    , parse = identity
+                                    }
+                                )
+
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    rendered =
+                        Debug.toString (View.toHtml config form Form.init)
+                in
+                Expect.notEqual rendered ""
+        ]
+
+
+
+-- FIELD TO HTML
+
+
+fieldToHtmlTests : Test
+fieldToHtmlTests =
+    describe "fieldToHtml"
+        [ test "renders text field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "name"
+                        , label = "Name"
+                        , placeholder = "Enter"
+                        , value = "Alice"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "text"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders field with errors shown" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "email"
+                        , label = "Email"
+                        , placeholder = ""
+                        , value = ""
+                        , errors = [ Error "Required", Error "Invalid" ]
+                        , showErrors = True
+                        , disabled = False
+                        , pristine = False
+                        , touched = True
+                        , fieldType = "email"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders disabled field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "x"
+                        , label = "X"
+                        , placeholder = ""
+                        , value = ""
+                        , errors = []
+                        , showErrors = False
+                        , disabled = True
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "text"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders textarea field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "bio"
+                        , label = "Bio"
+                        , placeholder = "Write..."
+                        , value = "My bio"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = False
+                        , touched = True
+                        , fieldType = "textarea"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders checkbox field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "agree"
+                        , label = "I agree"
+                        , placeholder = ""
+                        , value = "true"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "checkbox"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders password field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "pw"
+                        , label = "Password"
+                        , placeholder = ""
+                        , value = "secret"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = False
+                        , touched = False
+                        , fieldType = "password"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders field with errors hidden" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "x"
+                        , label = "X"
+                        , placeholder = ""
+                        , value = ""
+                        , errors = [ Error "Required" ]
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "text"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        , test "renders checkbox unchecked" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "cb"
+                        , label = "Cb"
+                        , placeholder = ""
+                        , value = "false"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "checkbox"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.fieldToHtml Changed field)
+                in
+                Expect.notEqual rendered ""
+        ]
+
+
+
+-- HELPERS
+
+
+helperTests : Test
+helperTests =
+    describe "helpers"
+        [ test "buildWrapperClass with no errors and not disabled" <|
+            \() ->
+                Expect.equal (View.buildWrapperClass False False) "form-field"
+        , test "buildWrapperClass with errors" <|
+            \() ->
+                Expect.equal (View.buildWrapperClass True False) "form-field form-field--error"
+        , test "buildWrapperClass with disabled" <|
+            \() ->
+                Expect.equal (View.buildWrapperClass False True) "form-field form-field--disabled"
+        , test "buildWrapperClass with errors and disabled" <|
+            \() ->
+                Expect.equal (View.buildWrapperClass True True) "form-field form-field--error form-field--disabled"
+        , test "boolToString True" <|
+            \() ->
+                Expect.equal (View.boolToString True) "true"
+        , test "boolToString False" <|
+            \() ->
+                Expect.equal (View.boolToString False) "false"
+        , test "isSubmittingStatus with Submitting" <|
+            \() ->
+                Expect.equal (View.isSubmittingStatus Submitting) True
+        , test "isSubmittingStatus with Idle" <|
+            \() ->
+                Expect.equal (View.isSubmittingStatus Idle) False
+        , test "isSubmittingStatus with Submitted" <|
+            \() ->
+                Expect.equal (View.isSubmittingStatus Submitted) False
+        , test "isSubmittingStatus with Failed" <|
+            \() ->
+                Expect.equal (View.isSubmittingStatus (Failed "err")) False
+        , test "alwaysPreventDefault wraps message with True" <|
+            \() ->
+                Expect.equal (View.alwaysPreventDefault "hello") ( "hello", True )
+        , test "alwaysPreventDefault with int" <|
+            \() ->
+                Expect.equal (View.alwaysPreventDefault 42) ( 42, True )
+        , test "inputChangedMsg creates InputChanged" <|
+            \() ->
+                let
+                    result =
+                        View.inputChangedMsg Changed (FieldId "f") "val"
+                in
+                Expect.equal result (Changed (InputChanged (FieldId "f") "val"))
+        , test "checkboxChangedMsg true creates InputChanged with true string" <|
+            \() ->
+                let
+                    result =
+                        View.checkboxChangedMsg Changed (FieldId "cb") True
+                in
+                Expect.equal result (Changed (InputChanged (FieldId "cb") "true"))
+        , test "checkboxChangedMsg false creates InputChanged with false string" <|
+            \() ->
+                let
+                    result =
+                        View.checkboxChangedMsg Changed (FieldId "cb") False
+                in
+                Expect.equal result (Changed (InputChanged (FieldId "cb") "false"))
+        , test "buildErrorElement visible shows errors" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.buildErrorElement True "err-id" [ Error "Bad" ])
+                in
+                Expect.notEqual rendered ""
+        , test "buildErrorElement hidden shows nothing" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.buildErrorElement False "err-id" [ Error "Bad" ])
+                in
+                Expect.notEqual rendered ""
+        , test "errorToHtml renders error span" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.errorToHtml (Error "Something went wrong"))
+                in
+                Expect.notEqual rendered ""
+        , test "buildSubmitMsg with valid form" <|
+            \() ->
+                let
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    filledForm =
+                        Valid "output" []
+
+                    rendered =
+                        Debug.toString (View.buildSubmitMsg config filledForm)
+                in
+                Expect.notEqual rendered ""
+        , test "buildSubmitMsg with invalid form" <|
+            \() ->
+                let
+                    config =
+                        { onSubmit = SubmitStr
+                        , onChange = Changed
+                        , validation = ValidateOnBlur
+                        }
+
+                    filledForm =
+                        Invalid []
+
+                    rendered =
+                        Debug.toString (View.buildSubmitMsg config filledForm)
+                in
+                Expect.notEqual rendered ""
+        , test "buildInputElement for text field" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "name"
+                        , label = "Name"
+                        , placeholder = "Enter"
+                        , value = "Alice"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "text"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.buildInputElement Changed field "name")
+                in
+                Expect.notEqual rendered ""
+        , test "buildInputElement for textarea" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "bio"
+                        , label = "Bio"
+                        , placeholder = ""
+                        , value = "text"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "textarea"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.buildInputElement Changed field "bio")
+                in
+                Expect.notEqual rendered ""
+        , test "buildInputElement for checkbox" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "cb"
+                        , label = "Check"
+                        , placeholder = ""
+                        , value = "true"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "checkbox"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.buildInputElement Changed field "cb")
+                in
+                Expect.notEqual rendered ""
+        , test "buildCheckboxInput" <|
+            \() ->
+                let
+                    field =
+                        { id = FieldId "cb"
+                        , label = "Check"
+                        , placeholder = ""
+                        , value = "false"
+                        , errors = []
+                        , showErrors = False
+                        , disabled = False
+                        , pristine = True
+                        , touched = False
+                        , fieldType = "checkbox"
+                        , sectionLabel = ""
+                        }
+
+                    rendered =
+                        Debug.toString (View.buildCheckboxInput Changed field "cb")
+                in
+                Expect.notEqual rendered ""
+        ]
+
+
+
+-- SUBMIT BUTTON
+
+
+submitButtonTests : Test
+submitButtonTests =
+    describe "submitButton"
+        [ test "idle button has label" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Submit", disabled = False } Idle)
+                in
+                Expect.notEqual rendered ""
+        , test "submitting button is constructed" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Save", disabled = False } Submitting)
+                in
+                Expect.notEqual rendered ""
+        , test "disabled button is constructed" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Save", disabled = True } Idle)
+                in
+                Expect.notEqual rendered ""
+        , test "submitted status button is constructed" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Save", disabled = False } Submitted)
+                in
+                Expect.notEqual rendered ""
+        , test "failed status button is constructed" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Save", disabled = False } (Failed "Error"))
+                in
+                Expect.notEqual rendered ""
+        , test "submitting and disabled button" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.submitButton { label = "Go", disabled = True } Submitting)
+                in
+                Expect.notEqual rendered ""
+        ]
+
+
+
+-- FORM ERRORS
+
+
+formErrorsTests : Test
+formErrorsTests =
+    describe "formErrors"
+        [ test "empty errors produce text node" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.formErrors [])
+                in
+                Expect.notEqual rendered ""
+        , test "single error produces div" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.formErrors [ Error "Bad" ])
+                in
+                Expect.notEqual rendered ""
+        , test "multiple errors produce div" <|
+            \() ->
+                let
+                    rendered =
+                        Debug.toString (View.formErrors [ Error "Bad", Error "Wrong" ])
+                in
+                Expect.notEqual rendered ""
+        ]

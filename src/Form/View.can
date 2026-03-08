@@ -1,0 +1,374 @@
+module Form.View exposing
+    ( toHtml
+    , filledFields
+    , fieldToHtml
+    , submitButton
+    , formErrors
+    , Config
+    , buildWrapperClass
+    , boolToString
+    , isSubmittingStatus
+    , errorToHtml
+    , alwaysPreventDefault
+    , inputChangedMsg
+    , checkboxChangedMsg
+    , buildErrorElement
+    , buildSubmitMsg
+    , buildInputElement
+    , buildCheckboxInput
+    )
+
+
+{-| Headless rendering helpers for forms. Provides default HTML rendering
+with semantic markup, ARIA attributes, and CSS classes -- but no imposed
+styles. Use `filledFields` for fully custom rendering.
+
+# Full Form Rendering
+@docs toHtml, Config
+
+# Custom Rendering
+@docs filledFields, fieldToHtml, submitButton, formErrors
+
+# Internal Helpers (exported for testing)
+@docs buildWrapperClass, boolToString, isSubmittingStatus, errorToHtml
+-}
+
+
+import Form exposing (Form(..), FormResult(..), FieldId(..), Error(..), SubmitStatus(..), ValidationStrategy(..), Model, Msg(..), FilledForm(..), FilledField)
+import Html
+import Html.Attributes as Attr
+import Html.Events as Events
+import Json.Decode as Json
+
+
+{-| Configuration for rendering a form. Specifies how form events map to
+your application's message type.
+
+  - `onSubmit` -- called with the parsed output when the form is valid
+  - `onChange` -- called with a form `Msg` for each field interaction
+  - `validation` -- controls when errors become visible
+-}
+type alias Config msg output =
+    { onSubmit : output -> msg
+    , onChange : Msg -> msg
+    , validation : ValidationStrategy
+    }
+
+
+{-| Render a complete form to Html. Includes all fields with default
+rendering, a submit button, and form-level error display.
+
+    Form.View.toHtml
+        { onSubmit = Submit
+        , onChange = FormChanged
+        , validation = Form.ValidateOnBlur
+        }
+        myForm
+        model.formModel
+-}
+toHtml : Config msg output -> Form output -> Model -> Html.Html msg
+toHtml config form model =
+    let
+        filled =
+            filledFields form model config.validation
+
+        formResult =
+            Form.fill form model
+
+        submitMsg =
+            buildSubmitMsg config formResult
+
+        renderedFields =
+            List.map (fieldToHtml config.onChange) filled
+    in
+    Html.form
+        [ submitMsg
+        , Attr.class "form"
+        ]
+        (renderedFields
+            ++ [ Html.button
+                    [ Attr.type_ "submit"
+                    , Attr.class "form-submit"
+                    ]
+                    [ Html.text "Submit" ]
+               ]
+        )
+
+
+{-| Build the submit event handler attribute. For valid forms, triggers onSubmit
+with the parsed output. For invalid forms, triggers onChange with FormSubmitted.
+-}
+buildSubmitMsg : Config msg output -> FilledForm output -> Html.Attribute msg
+buildSubmitMsg config formResult =
+    case formResult of
+        Valid output _ ->
+            Events.preventDefaultOn "submit"
+                (Json.map alwaysPreventDefault
+                    (Json.succeed (config.onSubmit output))
+                )
+
+        Invalid _ ->
+            Events.preventDefaultOn "submit"
+                (Json.map alwaysPreventDefault
+                    (Json.succeed (config.onChange FormSubmitted))
+                )
+
+
+{-| Wrap a message with a True flag to always prevent default browser behavior.
+-}
+alwaysPreventDefault : msg -> ( msg, Bool )
+alwaysPreventDefault msg =
+    ( msg, True )
+
+
+{-| Extract filled field metadata from a form for custom rendering.
+Applies the validation strategy to determine which fields show errors.
+-}
+filledFields : Form output -> Model -> ValidationStrategy -> List FilledField
+filledFields form model strategy =
+    let
+        formResult =
+            Form.fill form model
+
+        fields =
+            extractFields formResult
+
+        isFormSubmitted =
+            Form.isSubmitted model
+    in
+    List.map (applyStrategy strategy isFormSubmitted) fields
+
+
+extractFields : FilledForm output -> List FilledField
+extractFields formResult =
+    case formResult of
+        Valid _ fs ->
+            fs
+
+        Invalid fs ->
+            fs
+
+
+applyStrategy : ValidationStrategy -> Bool -> FilledField -> FilledField
+applyStrategy strategy isFormSubmitted field =
+    let
+        shouldShow =
+            shouldShowErrors strategy isFormSubmitted field
+    in
+    { field | showErrors = shouldShow && not (List.isEmpty field.errors) }
+
+
+shouldShowErrors : ValidationStrategy -> Bool -> FilledField -> Bool
+shouldShowErrors strategy isFormSubmitted field =
+    case strategy of
+        ValidateOnSubmit ->
+            isFormSubmitted
+
+        ValidateOnBlur ->
+            field.touched || isFormSubmitted
+
+        ValidateOnChange ->
+            not field.pristine || isFormSubmitted
+
+
+{-| Render a single filled field to Html using default markup. Produces
+semantic HTML with label, input, and error elements. Includes ARIA
+attributes for accessibility.
+-}
+fieldToHtml : (Msg -> msg) -> FilledField -> Html.Html msg
+fieldToHtml toMsg field =
+    let
+        (FieldId idStr) =
+            field.id
+
+        errorId =
+            idStr ++ "-error"
+
+        hasVisibleErrors =
+            field.showErrors && not (List.isEmpty field.errors)
+
+        inputElement =
+            buildInputElement toMsg field idStr
+
+        labelElement =
+            Html.label
+                [ Attr.for idStr
+                , Attr.class "form-label"
+                ]
+                [ Html.text field.label ]
+
+        errorElement =
+            buildErrorElement hasVisibleErrors errorId field.errors
+
+        wrapperClass =
+            buildWrapperClass hasVisibleErrors field.disabled
+    in
+    Html.div
+        [ Attr.class wrapperClass ]
+        [ labelElement
+        , inputElement
+        , errorElement
+        ]
+
+
+{-| Build the input element for a field. Dispatches to textarea, checkbox,
+or standard input based on the field type.
+-}
+buildInputElement : (Msg -> msg) -> FilledField -> String -> Html.Html msg
+buildInputElement toMsg field idStr =
+    let
+        inputAttrs =
+            [ Attr.id idStr
+            , Attr.name idStr
+            , Attr.value field.value
+            , Attr.placeholder field.placeholder
+            , Attr.disabled field.disabled
+            , Attr.attribute "aria-invalid" (boolToString (field.showErrors && not (List.isEmpty field.errors)))
+            , Attr.attribute "aria-describedby" (idStr ++ "-error")
+            , Events.onInput (inputChangedMsg toMsg field.id)
+            , Events.onFocus (toMsg (FieldFocused field.id))
+            , Events.onBlur (toMsg (FieldBlurred field.id))
+            ]
+    in
+    case field.fieldType of
+        "textarea" ->
+            Html.textarea inputAttrs [ Html.text field.value ]
+
+        "checkbox" ->
+            buildCheckboxInput toMsg field idStr
+
+        _ ->
+            Html.input
+                (Attr.type_ field.fieldType :: inputAttrs)
+                []
+
+
+{-| Create an InputChanged message wrapped by the given message constructor.
+-}
+inputChangedMsg : (Msg -> msg) -> FieldId -> String -> msg
+inputChangedMsg toMsg fieldId val =
+    toMsg (InputChanged fieldId val)
+
+
+{-| Build a checkbox input element with checked state and change handler.
+-}
+buildCheckboxInput : (Msg -> msg) -> FilledField -> String -> Html.Html msg
+buildCheckboxInput toMsg field idStr =
+    Html.input
+        ([ Attr.type_ "checkbox"
+         , Attr.id idStr
+         , Attr.name idStr
+         , Attr.checked (field.value == "true")
+         , Attr.disabled field.disabled
+         , Events.onCheck (checkboxChangedMsg toMsg field.id)
+         , Events.onBlur (toMsg (FieldBlurred field.id))
+         ]
+        )
+        []
+
+
+{-| Create an InputChanged message for a checkbox, converting the Bool to a string.
+-}
+checkboxChangedMsg : (Msg -> msg) -> FieldId -> Bool -> msg
+checkboxChangedMsg toMsg fieldId checked =
+    toMsg (InputChanged fieldId (boolToString checked))
+
+
+{-| Build the error display element. Shows errors with role="alert" when
+visible, or a hidden empty div when errors are not shown.
+-}
+buildErrorElement : Bool -> String -> List Error -> Html.Html msg
+buildErrorElement hasVisibleErrors errorId errors =
+    if hasVisibleErrors then
+        Html.div
+            [ Attr.id errorId
+            , Attr.class "form-errors"
+            , Attr.attribute "role" "alert"
+            ]
+            (List.map errorToHtml errors)
+    else
+        Html.div
+            [ Attr.id errorId
+            , Attr.class "form-errors"
+            , Attr.hidden True
+            ]
+            []
+
+
+{-| Build CSS class string for the field wrapper. Adds error and disabled
+modifier classes as needed.
+-}
+buildWrapperClass : Bool -> Bool -> String
+buildWrapperClass hasVisibleErrors isDisabled =
+    "form-field"
+        ++ (if hasVisibleErrors then " form-field--error" else "")
+        ++ (if isDisabled then " form-field--disabled" else "")
+
+
+{-| Render a single validation error as an Html span element.
+-}
+errorToHtml : Error -> Html.Html msg
+errorToHtml (Error message) =
+    Html.span
+        [ Attr.class "form-error-message" ]
+        [ Html.text message ]
+
+
+{-| Convert a Bool to the string "true" or "false".
+-}
+boolToString : Bool -> String
+boolToString b =
+    if b then "true" else "false"
+
+
+{-| Render a submit button with loading state awareness.
+-}
+submitButton :
+    { label : String
+    , disabled : Bool
+    }
+    -> SubmitStatus
+    -> Html.Html msg
+submitButton config status =
+    let
+        isSubmitting =
+            isSubmittingStatus status
+
+        buttonLabel =
+            if isSubmitting then
+                "Submitting..."
+            else
+                config.label
+    in
+    Html.button
+        [ Attr.type_ "submit"
+        , Attr.class "form-submit"
+        , Attr.disabled (config.disabled || isSubmitting)
+        ]
+        [ Html.text buttonLabel ]
+
+
+{-| Check whether the given submit status is `Submitting`.
+-}
+isSubmittingStatus : SubmitStatus -> Bool
+isSubmittingStatus status =
+    case status of
+        Submitting ->
+            True
+
+        _ ->
+            False
+
+
+{-| Render a list of form-level errors (not associated with any specific field).
+-}
+formErrors : List Error -> Html.Html msg
+formErrors errors =
+    if List.isEmpty errors then
+        Html.text ""
+    else
+        Html.div
+            [ Attr.class "form-errors form-errors--global"
+            , Attr.attribute "role" "alert"
+            ]
+            (List.map errorToHtml errors)

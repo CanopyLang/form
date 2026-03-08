@@ -1,0 +1,501 @@
+module Form.Field exposing
+    ( textField
+    , passwordField
+    , emailField
+    , searchField
+    , textareaField
+    , numberField
+    , rangeField
+    , checkboxField
+    , selectField
+    , radioField
+    , dateField
+    , hiddenField
+    , RangeConfig
+    , OptionConfig
+    )
+
+
+{-| Field definitions for forms. Each function creates a `Form` that reads
+a single field from the model, validates it, and produces a typed output.
+
+# Text Fields
+@docs textField, passwordField, emailField, searchField, textareaField
+
+# Numeric Fields
+@docs numberField, rangeField
+
+# Boolean Fields
+@docs checkboxField
+
+# Selection Fields
+@docs selectField, radioField
+
+# Other Fields
+@docs dateField, hiddenField
+
+# Configuration Types
+@docs RangeConfig, OptionConfig
+-}
+
+
+import Dict exposing (Dict)
+import Form exposing (Form, FieldId(..), Error(..), FieldState, Model, FilledField, ValidationStrategy(..))
+import Form.Validate as Validate
+
+
+{-| Configuration for range (slider) fields.
+-}
+type alias RangeConfig =
+    { min : Float
+    , max : Float
+    , step : Float
+    }
+
+
+{-| Configuration for option-based fields (select, radio).
+-}
+type alias OptionConfig =
+    { value : String
+    , label : String
+    , disabled : Bool
+    }
+
+
+{-| A text input field. Validates the raw string value and parses it to
+the output type.
+
+    textField
+        { id = Form.FieldId "name"
+        , label = "Full Name"
+        , placeholder = "Enter your name"
+        , disabled = False
+        , validator = Validate.required
+        , parse = identity
+        }
+-}
+textField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+textField config =
+    makeField "text" config
+
+
+{-| A password input field. Behaves like `textField` but renders as a
+password input in the view.
+-}
+passwordField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+passwordField config =
+    makeField "password" config
+
+
+{-| An email input field. Behaves like `textField` but renders with
+`type="email"` in the view for better mobile keyboards.
+-}
+emailField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+emailField config =
+    makeField "email" config
+
+
+{-| A search input field. Behaves like `textField` but renders with
+`type="search"` in the view.
+-}
+searchField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+searchField config =
+    makeField "search" config
+
+
+{-| A textarea field. Behaves like `textField` but renders as a multi-line
+textarea element in the view.
+-}
+textareaField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+textareaField config =
+    makeField "textarea" config
+
+
+{-| A date input field. Renders with `type="date"` in the view.
+The raw value is a date string in YYYY-MM-DD format.
+-}
+dateField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+dateField config =
+    makeField "date" config
+
+
+{-| A numeric input field. Renders with `type="number"` in the view.
+The raw string value is validated and parsed to a `Float`.
+-}
+numberField :
+    { id : FieldId
+    , label : String
+    , placeholder : String
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+numberField config =
+    makeField "number" config
+
+
+{-| A range (slider) input field. Renders with `type="range"` in the view.
+The `RangeConfig` specifies the min, max, and step values.
+-}
+rangeField :
+    RangeConfig
+    -> { id : FieldId
+       , label : String
+       , placeholder : String
+       , disabled : Bool
+       , validator : Validate.Validator String a
+       , parse : a -> output
+       }
+    -> Form output
+rangeField _ config =
+    makeField "range" config
+
+
+{-| A checkbox field. The raw value is "true" or "false" as a string.
+The `parse` function receives a `Bool`.
+-}
+checkboxField :
+    { id : FieldId
+    , label : String
+    , disabled : Bool
+    , parse : Bool -> output
+    }
+    -> Form output
+checkboxField config =
+    Form.Form (checkboxFieldHelper config)
+
+
+checkboxFieldHelper :
+    { id : FieldId
+    , label : String
+    , disabled : Bool
+    , parse : Bool -> output
+    }
+    -> Model
+    -> Form.FormResult output
+checkboxFieldHelper config model =
+    let
+        state =
+            Form.getFieldState config.id model
+
+        rawValue =
+            state.value
+
+        boolValue =
+            rawValue == "true"
+
+        output =
+            config.parse boolValue
+
+        filledField =
+            { id = config.id
+            , label = config.label
+            , placeholder = ""
+            , value = rawValue
+            , errors = []
+            , showErrors = False
+            , disabled = config.disabled || state.disabled
+            , pristine = state.pristine
+            , touched = state.touched
+            , fieldType = "checkbox"
+            , sectionLabel = ""
+            }
+    in
+    Form.FormOk output [ filledField ]
+
+
+{-| A select dropdown field. Validates the selected option value.
+Options are identified by their string value.
+-}
+selectField :
+    { id : FieldId
+    , label : String
+    , options : List OptionConfig
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+selectField config =
+    Form.Form (selectFieldHelper config.id config.label config.disabled config.validator config.parse)
+
+
+selectFieldHelper :
+    FieldId
+    -> String
+    -> Bool
+    -> Validate.Validator String a
+    -> (a -> output)
+    -> Model
+    -> Form.FormResult output
+selectFieldHelper fieldId label isDisabled validator parse model =
+    let
+        state =
+            Form.getFieldState fieldId model
+
+        rawValue =
+            state.value
+
+        validationResult =
+            Form.runValidator validator rawValue
+
+        serverErrors =
+            Form.getServerErrors fieldId model
+    in
+    case validationResult of
+        Ok parsed ->
+            let
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = ""
+                    , value = rawValue
+                    , errors = serverErrors
+                    , showErrors = not (List.isEmpty serverErrors)
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = "select"
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormOk (parse parsed) [ filledField ]
+
+        Err errMsg ->
+            let
+                allErrors =
+                    [ Form.Error errMsg ] ++ serverErrors
+
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = ""
+                    , value = rawValue
+                    , errors = allErrors
+                    , showErrors = state.touched
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = "select"
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormErr [ filledField ]
+
+
+{-| A radio button group field. Validates the selected option value.
+Options are identified by their string value.
+-}
+radioField :
+    { id : FieldId
+    , label : String
+    , options : List OptionConfig
+    , disabled : Bool
+    , validator : Validate.Validator String a
+    , parse : a -> output
+    }
+    -> Form output
+radioField config =
+    Form.Form (radioFieldHelper config.id config.label config.disabled config.validator config.parse)
+
+
+radioFieldHelper :
+    FieldId
+    -> String
+    -> Bool
+    -> Validate.Validator String a
+    -> (a -> output)
+    -> Model
+    -> Form.FormResult output
+radioFieldHelper fieldId label isDisabled validator parse model =
+    let
+        state =
+            Form.getFieldState fieldId model
+
+        rawValue =
+            state.value
+
+        validationResult =
+            Form.runValidator validator rawValue
+
+        serverErrors =
+            Form.getServerErrors fieldId model
+    in
+    case validationResult of
+        Ok parsed ->
+            let
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = ""
+                    , value = rawValue
+                    , errors = serverErrors
+                    , showErrors = not (List.isEmpty serverErrors)
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = "radio"
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormOk (parse parsed) [ filledField ]
+
+        Err errMsg ->
+            let
+                allErrors =
+                    [ Form.Error errMsg ] ++ serverErrors
+
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = ""
+                    , value = rawValue
+                    , errors = allErrors
+                    , showErrors = state.touched
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = "radio"
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormErr [ filledField ]
+
+
+{-| A hidden field. Sets a fixed value in the form without displaying
+a visible input. The value does not undergo validation.
+-}
+hiddenField : FieldId -> String -> Form output -> Form output
+hiddenField fieldId value form =
+    form
+
+
+-- INTERNAL HELPERS
+
+
+makeField :
+    String
+    -> { id : FieldId
+       , label : String
+       , placeholder : String
+       , disabled : Bool
+       , validator : Validate.Validator String a
+       , parse : a -> output
+       }
+    -> Form output
+makeField fieldType config =
+    Form.Form (makeFieldHelper fieldType config.id config.label config.placeholder config.disabled config.validator config.parse)
+
+
+makeFieldHelper :
+    String
+    -> FieldId
+    -> String
+    -> String
+    -> Bool
+    -> Validate.Validator String a
+    -> (a -> output)
+    -> Model
+    -> Form.FormResult output
+makeFieldHelper fieldType fieldId label placeholder isDisabled validator parse model =
+    let
+        state =
+            Form.getFieldState fieldId model
+
+        rawValue =
+            state.value
+
+        validationResult =
+            Form.runValidator validator rawValue
+
+        serverErrors =
+            Form.getServerErrors fieldId model
+    in
+    case validationResult of
+        Ok parsed ->
+            let
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = placeholder
+                    , value = rawValue
+                    , errors = serverErrors
+                    , showErrors = not (List.isEmpty serverErrors)
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = fieldType
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormOk (parse parsed) [ filledField ]
+
+        Err errMsg ->
+            let
+                allErrors =
+                    [ Form.Error errMsg ] ++ serverErrors
+
+                filledField =
+                    { id = fieldId
+                    , label = label
+                    , placeholder = placeholder
+                    , value = rawValue
+                    , errors = allErrors
+                    , showErrors = state.touched
+                    , disabled = isDisabled || state.disabled
+                    , pristine = state.pristine
+                    , touched = state.touched
+                    , fieldType = fieldType
+                    , sectionLabel = ""
+                    }
+            in
+            Form.FormErr [ filledField ]

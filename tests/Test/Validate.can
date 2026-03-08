@@ -1,0 +1,733 @@
+module Test.Validate exposing (main, tests)
+
+import Basics exposing (..)
+import Maybe exposing (Maybe(..))
+import Result exposing (Result(..))
+import Form exposing (FieldId(..))
+import Form.Validate as Validate exposing (Validator(..))
+import Regex
+import Test exposing (..)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Form.Validate"
+        [ requiredTests
+        , requiredBoolTests
+        , minLengthTests
+        , maxLengthTests
+        , patternTests
+        , emailTests
+        , urlTests
+        , intTests
+        , floatTests
+        , minTests
+        , maxTests
+        , betweenTests
+        , succeedTests
+        , failTests
+        , customTests
+        , mapTests
+        , andThenTests
+        , mapErrorTests
+        , oneOfTests
+        , allTests
+        , fromMaybeTests
+        , fromResultTests
+        ]
+
+
+run : Validator a b -> a -> Result String b
+run validator val =
+    Form.runValidator validator val
+
+
+
+-- REQUIRED
+
+
+requiredTests : Test
+requiredTests =
+    describe "required"
+        [ test "non-empty string succeeds" <|
+            \() ->
+                run Validate.required "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "empty string fails" <|
+            \() ->
+                run Validate.required ""
+                    |> Expect.equal (Err "This field is required")
+        , test "whitespace-only string fails" <|
+            \() ->
+                run Validate.required "   "
+                    |> Expect.equal (Err "This field is required")
+        , test "trims whitespace from value" <|
+            \() ->
+                run Validate.required "  hello  "
+                    |> Expect.equal (Ok "hello")
+        , test "single character succeeds" <|
+            \() ->
+                run Validate.required "a"
+                    |> Expect.equal (Ok "a")
+        , test "tab-only string fails" <|
+            \() ->
+                run Validate.required "\t"
+                    |> Expect.equal (Err "This field is required")
+        , test "newline-only string fails" <|
+            \() ->
+                run Validate.required "\n"
+                    |> Expect.equal (Err "This field is required")
+        ]
+
+
+
+-- REQUIRED BOOL
+
+
+requiredBoolTests : Test
+requiredBoolTests =
+    describe "requiredBool"
+        [ test "True succeeds" <|
+            \() ->
+                run Validate.requiredBool True
+                    |> Expect.equal (Ok True)
+        , test "False fails" <|
+            \() ->
+                run Validate.requiredBool False
+                    |> Expect.equal (Err "This field is required")
+        ]
+
+
+
+-- MIN LENGTH
+
+
+minLengthTests : Test
+minLengthTests =
+    describe "minLength"
+        [ test "string at minimum length succeeds" <|
+            \() ->
+                run (Validate.minLength 3) "abc"
+                    |> Expect.equal (Ok "abc")
+        , test "string above minimum length succeeds" <|
+            \() ->
+                run (Validate.minLength 3) "abcdef"
+                    |> Expect.equal (Ok "abcdef")
+        , test "string below minimum length fails" <|
+            \() ->
+                run (Validate.minLength 3) "ab"
+                    |> Expect.equal (Err "Must be at least 3 characters")
+        , test "empty string fails for minLength 1" <|
+            \() ->
+                run (Validate.minLength 1) ""
+                    |> Expect.equal (Err "Must be at least 1 characters")
+        , test "minLength 0 always succeeds" <|
+            \() ->
+                run (Validate.minLength 0) ""
+                    |> Expect.equal (Ok "")
+        ]
+
+
+
+-- MAX LENGTH
+
+
+maxLengthTests : Test
+maxLengthTests =
+    describe "maxLength"
+        [ test "string at maximum length succeeds" <|
+            \() ->
+                run (Validate.maxLength 5) "abcde"
+                    |> Expect.equal (Ok "abcde")
+        , test "string below maximum length succeeds" <|
+            \() ->
+                run (Validate.maxLength 5) "abc"
+                    |> Expect.equal (Ok "abc")
+        , test "string above maximum length fails" <|
+            \() ->
+                run (Validate.maxLength 5) "abcdef"
+                    |> Expect.equal (Err "Must be at most 5 characters")
+        , test "empty string always passes maxLength" <|
+            \() ->
+                run (Validate.maxLength 5) ""
+                    |> Expect.equal (Ok "")
+        ]
+
+
+
+-- PATTERN
+
+
+patternTests : Test
+patternTests =
+    describe "pattern"
+        [ test "matching pattern succeeds" <|
+            \() ->
+                let
+                    regex =
+                        Maybe.withDefault Regex.never (Regex.fromString "^[0-9]+$")
+                in
+                run (Validate.pattern regex) "12345"
+                    |> Expect.equal (Ok "12345")
+        , test "non-matching pattern fails" <|
+            \() ->
+                let
+                    regex =
+                        Maybe.withDefault Regex.never (Regex.fromString "^[0-9]+$")
+                in
+                run (Validate.pattern regex) "abc"
+                    |> Expect.equal (Err "Does not match the required pattern")
+        , test "partial match with anchors fails" <|
+            \() ->
+                let
+                    regex =
+                        Maybe.withDefault Regex.never (Regex.fromString "^[a-z]+$")
+                in
+                run (Validate.pattern regex) "abc123"
+                    |> Expect.equal (Err "Does not match the required pattern")
+        ]
+
+
+
+-- EMAIL
+
+
+emailTests : Test
+emailTests =
+    describe "email"
+        [ test "valid email succeeds" <|
+            \() ->
+                run Validate.email "user@example.com"
+                    |> Expect.equal (Ok "user@example.com")
+        , test "missing @ fails" <|
+            \() ->
+                run Validate.email "userexample.com"
+                    |> Expect.equal (Err "Must be a valid email address")
+        , test "missing domain fails" <|
+            \() ->
+                run Validate.email "user@"
+                    |> Expect.equal (Err "Must be a valid email address")
+        , test "missing local part fails" <|
+            \() ->
+                run Validate.email "@example.com"
+                    |> Expect.equal (Err "Must be a valid email address")
+        , test "email with subdomain succeeds" <|
+            \() ->
+                run Validate.email "user@mail.example.com"
+                    |> Expect.equal (Ok "user@mail.example.com")
+        , test "empty string fails" <|
+            \() ->
+                run Validate.email ""
+                    |> Expect.equal (Err "Must be a valid email address")
+        , test "email with plus succeeds" <|
+            \() ->
+                run Validate.email "user+tag@example.com"
+                    |> Expect.equal (Ok "user+tag@example.com")
+        ]
+
+
+
+-- URL
+
+
+urlTests : Test
+urlTests =
+    describe "url"
+        [ test "valid http url succeeds" <|
+            \() ->
+                run Validate.url "http://example.com"
+                    |> Expect.equal (Ok "http://example.com")
+        , test "valid https url succeeds" <|
+            \() ->
+                run Validate.url "https://example.com"
+                    |> Expect.equal (Ok "https://example.com")
+        , test "url without protocol fails" <|
+            \() ->
+                run Validate.url "example.com"
+                    |> Expect.equal (Err "Must be a valid URL")
+        , test "empty string fails" <|
+            \() ->
+                run Validate.url ""
+                    |> Expect.equal (Err "Must be a valid URL")
+        , test "url with path succeeds" <|
+            \() ->
+                run Validate.url "https://example.com/path/to/page"
+                    |> Expect.equal (Ok "https://example.com/path/to/page")
+        , test "ftp url fails" <|
+            \() ->
+                run Validate.url "ftp://example.com"
+                    |> Expect.equal (Err "Must be a valid URL")
+        ]
+
+
+
+-- INT
+
+
+intTests : Test
+intTests =
+    describe "int"
+        [ test "valid integer succeeds" <|
+            \() ->
+                run Validate.int "42"
+                    |> Expect.equal (Ok 42)
+        , test "negative integer succeeds" <|
+            \() ->
+                run Validate.int "-5"
+                    |> Expect.equal (Ok -5)
+        , test "zero succeeds" <|
+            \() ->
+                run Validate.int "0"
+                    |> Expect.equal (Ok 0)
+        , test "non-numeric string fails" <|
+            \() ->
+                run Validate.int "abc"
+                    |> Expect.equal (Err "Must be a whole number")
+        , test "float string fails" <|
+            \() ->
+                run Validate.int "3.14"
+                    |> Expect.equal (Err "Must be a whole number")
+        , test "empty string fails" <|
+            \() ->
+                run Validate.int ""
+                    |> Expect.equal (Err "Must be a whole number")
+        , test "large integer succeeds" <|
+            \() ->
+                run Validate.int "999999"
+                    |> Expect.equal (Ok 999999)
+        ]
+
+
+
+-- FLOAT
+
+
+floatTests : Test
+floatTests =
+    describe "float"
+        [ test "valid float succeeds" <|
+            \() ->
+                run Validate.float "3.14"
+                    |> Expect.equal (Ok 3.14)
+        , test "integer string as float succeeds" <|
+            \() ->
+                run Validate.float "42"
+                    |> Expect.equal (Ok 42.0)
+        , test "negative float succeeds" <|
+            \() ->
+                run Validate.float "-2.5"
+                    |> Expect.equal (Ok -2.5)
+        , test "non-numeric string fails" <|
+            \() ->
+                run Validate.float "abc"
+                    |> Expect.equal (Err "Must be a number")
+        , test "empty string fails" <|
+            \() ->
+                run Validate.float ""
+                    |> Expect.equal (Err "Must be a number")
+        , test "zero as float" <|
+            \() ->
+                run Validate.float "0"
+                    |> Expect.equal (Ok 0.0)
+        ]
+
+
+
+-- MIN
+
+
+minTests : Test
+minTests =
+    describe "min"
+        [ test "value at minimum succeeds" <|
+            \() ->
+                run (Validate.min 0) 0
+                    |> Expect.equal (Ok 0)
+        , test "value above minimum succeeds" <|
+            \() ->
+                run (Validate.min 0) 5
+                    |> Expect.equal (Ok 5)
+        , test "value below minimum fails" <|
+            \() ->
+                run (Validate.min 0) -1
+                    |> Expect.equal (Err "Must be at least 0")
+        , test "negative minimum" <|
+            \() ->
+                run (Validate.min -10) -5
+                    |> Expect.equal (Ok -5)
+        ]
+
+
+
+-- MAX
+
+
+maxTests : Test
+maxTests =
+    describe "max"
+        [ test "value at maximum succeeds" <|
+            \() ->
+                run (Validate.max 100) 100
+                    |> Expect.equal (Ok 100)
+        , test "value below maximum succeeds" <|
+            \() ->
+                run (Validate.max 100) 50
+                    |> Expect.equal (Ok 50)
+        , test "value above maximum fails" <|
+            \() ->
+                run (Validate.max 100) 101
+                    |> Expect.equal (Err "Must be at most 100")
+        , test "negative max" <|
+            \() ->
+                run (Validate.max -1) -5
+                    |> Expect.equal (Ok -5)
+        ]
+
+
+
+-- BETWEEN
+
+
+betweenTests : Test
+betweenTests =
+    describe "between"
+        [ test "value in range succeeds" <|
+            \() ->
+                run (Validate.between 0 100) 50
+                    |> Expect.equal (Ok 50)
+        , test "value at lower bound succeeds" <|
+            \() ->
+                run (Validate.between 0 100) 0
+                    |> Expect.equal (Ok 0)
+        , test "value at upper bound succeeds" <|
+            \() ->
+                run (Validate.between 0 100) 100
+                    |> Expect.equal (Ok 100)
+        , test "value below range fails" <|
+            \() ->
+                run (Validate.between 0 100) -1
+                    |> Expect.equal (Err "Must be between 0 and 100")
+        , test "value above range fails" <|
+            \() ->
+                run (Validate.between 0 100) 101
+                    |> Expect.equal (Err "Must be between 0 and 100")
+        , test "narrow range" <|
+            \() ->
+                run (Validate.between 5 5) 5
+                    |> Expect.equal (Ok 5)
+        ]
+
+
+
+-- SUCCEED
+
+
+succeedTests : Test
+succeedTests =
+    describe "succeed"
+        [ test "always succeeds with given value" <|
+            \() ->
+                run (Validate.succeed 42) "anything"
+                    |> Expect.equal (Ok 42)
+        , test "ignores input" <|
+            \() ->
+                run (Validate.succeed "fixed") ""
+                    |> Expect.equal (Ok "fixed")
+        , test "works with different types" <|
+            \() ->
+                run (Validate.succeed True) "x"
+                    |> Expect.equal (Ok True)
+        ]
+
+
+
+-- FAIL
+
+
+failTests : Test
+failTests =
+    describe "fail"
+        [ test "always fails with given message" <|
+            \() ->
+                run (Validate.fail "oops") "anything"
+                    |> Expect.equal (Err "oops")
+        , test "ignores input" <|
+            \() ->
+                run (Validate.fail "error") ""
+                    |> Expect.equal (Err "error")
+        , test "custom error message" <|
+            \() ->
+                run (Validate.fail "Custom error message") "test"
+                    |> Expect.equal (Err "Custom error message")
+        ]
+
+
+
+-- CUSTOM
+
+
+customTests : Test
+customTests =
+    describe "custom"
+        [ test "custom validator returning Ok" <|
+            \() ->
+                let
+                    positive =
+                        Validate.custom (\s ->
+                            case String.toInt s of
+                                Just n ->
+                                    if n > 0 then Ok n else Err "Must be positive"
+
+                                Nothing ->
+                                    Err "Not a number"
+                        )
+                in
+                run positive "5"
+                    |> Expect.equal (Ok 5)
+        , test "custom validator returning Err on invalid" <|
+            \() ->
+                let
+                    positive =
+                        Validate.custom (\s ->
+                            case String.toInt s of
+                                Just n ->
+                                    if n > 0 then Ok n else Err "Must be positive"
+
+                                Nothing ->
+                                    Err "Not a number"
+                        )
+                in
+                run positive "-1"
+                    |> Expect.equal (Err "Must be positive")
+        , test "custom validator returning Err on non-number" <|
+            \() ->
+                let
+                    positive =
+                        Validate.custom (\s ->
+                            case String.toInt s of
+                                Just n ->
+                                    if n > 0 then Ok n else Err "Must be positive"
+
+                                Nothing ->
+                                    Err "Not a number"
+                        )
+                in
+                run positive "abc"
+                    |> Expect.equal (Err "Not a number")
+        , test "custom identity validator" <|
+            \() ->
+                run (Validate.custom Ok) "hello"
+                    |> Expect.equal (Ok "hello")
+        ]
+
+
+
+-- MAP
+
+
+mapTests : Test
+mapTests =
+    describe "map"
+        [ test "transforms successful result" <|
+            \() ->
+                run (Validate.int |> Validate.map (\n -> n * 2)) "5"
+                    |> Expect.equal (Ok 10)
+        , test "passes through error on failure" <|
+            \() ->
+                run (Validate.int |> Validate.map (\n -> n * 2)) "abc"
+                    |> Expect.equal (Err "Must be a whole number")
+        , test "map to string" <|
+            \() ->
+                run (Validate.int |> Validate.map String.fromInt) "42"
+                    |> Expect.equal (Ok "42")
+        , test "chained maps" <|
+            \() ->
+                run (Validate.int |> Validate.map (\n -> n + 1) |> Validate.map (\n -> n * 3)) "2"
+                    |> Expect.equal (Ok 9)
+        ]
+
+
+
+-- AND THEN
+
+
+andThenTests : Test
+andThenTests =
+    describe "andThen"
+        [ test "chains validators on success" <|
+            \() ->
+                run (Validate.required |> Validate.andThen (\_ -> Validate.minLength 3)) "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "stops on first failure" <|
+            \() ->
+                run (Validate.required |> Validate.andThen (\_ -> Validate.minLength 3)) ""
+                    |> Expect.equal (Err "This field is required")
+        , test "second validator can fail" <|
+            \() ->
+                run (Validate.required |> Validate.andThen (\_ -> Validate.minLength 5)) "abc"
+                    |> Expect.equal (Err "Must be at least 5 characters")
+        , test "chains three validators" <|
+            \() ->
+                let
+                    validator =
+                        Validate.required
+                            |> Validate.andThen (\_ -> Validate.minLength 3)
+                            |> Validate.andThen (\_ -> Validate.maxLength 10)
+                in
+                run validator "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "andThen with int then min" <|
+            \() ->
+                let
+                    validator =
+                        Validate.required
+                            |> Validate.andThen (\_ -> Validate.int)
+                            |> Validate.andThen (\n -> Validate.custom (\_ -> Ok n))
+                in
+                run validator "42"
+                    |> Expect.equal (Ok 42)
+        ]
+
+
+
+-- MAP ERROR
+
+
+mapErrorTests : Test
+mapErrorTests =
+    describe "mapError"
+        [ test "transforms error message" <|
+            \() ->
+                run (Validate.required |> Validate.mapError (\_ -> "Please fill this in")) ""
+                    |> Expect.equal (Err "Please fill this in")
+        , test "passes through success" <|
+            \() ->
+                run (Validate.required |> Validate.mapError (\_ -> "Custom error")) "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "mapError with string concat" <|
+            \() ->
+                run (Validate.required |> Validate.mapError (\e -> "Error: " ++ e)) ""
+                    |> Expect.equal (Err "Error: This field is required")
+        ]
+
+
+
+-- ONE OF
+
+
+oneOfTests : Test
+oneOfTests =
+    describe "oneOf"
+        [ test "returns first success" <|
+            \() ->
+                run (Validate.oneOf [ Validate.int |> Validate.map toFloat, Validate.float ]) "3.14"
+                    |> Expect.equal (Ok 3.14)
+        , test "tries second if first fails" <|
+            \() ->
+                run (Validate.oneOf [ Validate.fail "nope", Validate.succeed 42 ]) "x"
+                    |> Expect.equal (Ok 42)
+        , test "fails with last error if all fail" <|
+            \() ->
+                run (Validate.oneOf [ Validate.fail "first", Validate.fail "last" ]) "x"
+                    |> Expect.equal (Err "last")
+        , test "empty list fails" <|
+            \() ->
+                run (Validate.oneOf []) "x"
+                    |> Expect.equal (Err "No validators provided")
+        , test "first validator succeeds immediately" <|
+            \() ->
+                run (Validate.oneOf [ Validate.succeed 1, Validate.succeed 2 ]) "x"
+                    |> Expect.equal (Ok 1)
+        , test "three validators, third succeeds" <|
+            \() ->
+                run (Validate.oneOf [ Validate.fail "a", Validate.fail "b", Validate.succeed 3 ]) "x"
+                    |> Expect.equal (Ok 3)
+        ]
+
+
+
+-- ALL
+
+
+allTests : Test
+allTests =
+    describe "all"
+        [ test "all validators pass" <|
+            \() ->
+                run (Validate.all [ Validate.minLength 3, Validate.maxLength 10 ]) "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "first validator fails" <|
+            \() ->
+                run (Validate.all [ Validate.minLength 10, Validate.maxLength 20 ]) "short"
+                    |> Expect.equal (Err "Must be at least 10 characters")
+        , test "second validator fails" <|
+            \() ->
+                run (Validate.all [ Validate.minLength 1, Validate.maxLength 3 ]) "toolong"
+                    |> Expect.equal (Err "Must be at most 3 characters")
+        , test "empty list always succeeds" <|
+            \() ->
+                run (Validate.all []) "anything"
+                    |> Expect.equal (Ok "anything")
+        , test "three validators all pass" <|
+            \() ->
+                run (Validate.all [ Validate.minLength 1, Validate.maxLength 10, Validate.required ]) "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "single validator passes" <|
+            \() ->
+                run (Validate.all [ Validate.required ]) "hello"
+                    |> Expect.equal (Ok "hello")
+        , test "single validator fails" <|
+            \() ->
+                run (Validate.all [ Validate.required ]) ""
+                    |> Expect.equal (Err "This field is required")
+        ]
+
+
+
+-- FROM MAYBE
+
+
+fromMaybeTests : Test
+fromMaybeTests =
+    describe "fromMaybe"
+        [ test "Just value succeeds" <|
+            \() ->
+                run (Validate.fromMaybe "Required") (Just 42)
+                    |> Expect.equal (Ok 42)
+        , test "Nothing fails" <|
+            \() ->
+                run (Validate.fromMaybe "Required") Nothing
+                    |> Expect.equal (Err "Required")
+        , test "Just string succeeds" <|
+            \() ->
+                run (Validate.fromMaybe "Need value") (Just "hello")
+                    |> Expect.equal (Ok "hello")
+        ]
+
+
+
+-- FROM RESULT
+
+
+fromResultTests : Test
+fromResultTests =
+    describe "fromResult"
+        [ test "Ok value succeeds" <|
+            \() ->
+                run Validate.fromResult (Ok 42)
+                    |> Expect.equal (Ok 42)
+        , test "Err value fails" <|
+            \() ->
+                run Validate.fromResult (Err "bad")
+                    |> Expect.equal (Err "bad")
+        , test "Ok string value" <|
+            \() ->
+                run Validate.fromResult (Ok "good")
+                    |> Expect.equal (Ok "good")
+        ]

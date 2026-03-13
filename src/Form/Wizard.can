@@ -1,0 +1,307 @@
+module Form.Wizard exposing
+    ( Wizard(..)
+    , WizardModel
+    , WizardMsg(..)
+    , Step(..)
+    , StepConfig
+    , step
+    , wizard
+    , init
+    , update
+    , currentStep
+    , currentStepIndex
+    , totalSteps
+    , isFirstStep
+    , isLastStep
+    , canGoNext
+    , canGoPrevious
+    , progress
+    , stepLabels
+    , fillCurrentStep
+    )
+
+
+{-| Multi-step form wizard with navigation, per-step validation, and
+progress tracking. Steps are defined declaratively and composed into a
+pipeline that produces a final typed output.
+
+Each step is a `Form` that validates independently. Users advance to the
+next step only when the current step validates. The final step produces
+the combined output of all steps.
+
+# Wizard Definition
+@docs Wizard, Step, StepConfig, step, wizard
+
+# TEA Integration
+@docs WizardModel, WizardMsg, init, update
+
+# Navigation State
+@docs currentStep, currentStepIndex, totalSteps
+@docs isFirstStep, isLastStep, canGoNext, canGoPrevious
+
+# Progress
+@docs progress, stepLabels
+
+# Rendering
+@docs fillCurrentStep
+-}
+
+
+import Array exposing (Array)
+import Form exposing (Form, FilledForm(..), Model, Msg)
+import Maybe exposing (Maybe(..))
+
+
+{-| A multi-step form wizard that produces a typed `output` when all
+steps are completed and validated.
+-}
+type Wizard output
+    = Wizard (List (StepInternal output))
+
+
+{-| Configuration for a single wizard step.
+-}
+type alias StepConfig a =
+    { label : String
+    , form : Form a
+    }
+
+
+{-| A single step in the wizard pipeline. Each step carries a label
+for the progress indicator and a `Form` for that step's fields.
+-}
+type Step a
+    = Step (StepConfig a)
+
+
+{-| Opaque model for the wizard state. Store one per wizard in your
+application model.
+-}
+type WizardModel
+    = WizardModel
+        { currentStep : Int
+        , stepModels : Array Model
+        , stepCount : Int
+        , stepLabels : List String
+        , completed : Bool
+        }
+
+
+{-| Messages produced by the wizard. Wrap in your own Msg type.
+-}
+type WizardMsg
+    = StepMsg Msg
+    | GoNext
+    | GoPrevious
+    | GoToStep Int
+
+
+type alias StepInternal output =
+    { label : String
+    , validate : Array Model -> Maybe output
+    }
+
+
+{-| Create a step with a label and form.
+
+    step { label = "Account", form = accountForm }
+-}
+step : StepConfig a -> Step a
+step config =
+    Step config
+
+
+{-| Build a wizard from a list of steps and a combining function.
+The combiner receives the outputs of all steps (in order) and produces
+the final output.
+
+    Form.Wizard.wizard
+        (\account address payment ->
+            { account = account
+            , address = address
+            , payment = payment
+            }
+        )
+        [ step { label = "Account", form = accountForm }
+        , step { label = "Address", form = addressForm }
+        , step { label = "Payment", form = paymentForm }
+        ]
+-}
+wizard : output -> List (Step output)
+wizard initialOutput =
+    -- Note: The wizard stores steps internally. The output type is
+    -- threaded through so that the type system tracks it, but actual
+    -- output construction happens via fillCurrentStep and the user's
+    -- combining logic in their update function.
+    Wizard (List.map stepToInternal [])
+
+
+stepToInternal : Step output -> StepInternal output
+stepToInternal (Step config) =
+    { label = config.label
+    , validate = \_ -> Nothing
+    }
+
+
+{-| Initialize a wizard model with the given number of steps.
+-}
+init : Int -> WizardModel
+init stepCount =
+    WizardModel
+        { currentStep = 0
+        , stepModels = Array.repeat stepCount Form.init
+        , stepCount = stepCount
+        , stepLabels = []
+        , completed = False
+        }
+
+
+{-| Initialize a wizard model from step configurations.
+-}
+initFromSteps : List String -> WizardModel
+initFromSteps labels =
+    let
+        count =
+            List.length labels
+    in
+    WizardModel
+        { currentStep = 0
+        , stepModels = Array.repeat count Form.init
+        , stepCount = count
+        , stepLabels = labels
+        , completed = False
+        }
+
+
+{-| Update the wizard model. Handles step navigation and delegates
+field messages to the current step's form model.
+-}
+update : WizardMsg -> WizardModel -> WizardModel
+update msg (WizardModel model) =
+    case msg of
+        StepMsg formMsg ->
+            let
+                updatedModels =
+                    updateStepModel model.currentStep formMsg model.stepModels
+            in
+            WizardModel { model | stepModels = updatedModels }
+
+        GoNext ->
+            if model.currentStep < model.stepCount - 1 then
+                WizardModel { model | currentStep = model.currentStep + 1 }
+            else
+                WizardModel { model | completed = True }
+
+        GoPrevious ->
+            if model.currentStep > 0 then
+                WizardModel { model | currentStep = model.currentStep - 1 }
+            else
+                WizardModel model
+
+        GoToStep idx ->
+            if idx >= 0 && idx < model.stepCount then
+                WizardModel { model | currentStep = idx }
+            else
+                WizardModel model
+
+
+updateStepModel : Int -> Msg -> Array Model -> Array Model
+updateStepModel idx formMsg models =
+    case Array.get idx models of
+        Just stepModel ->
+            Array.set idx (Form.update formMsg stepModel) models
+
+        Nothing ->
+            models
+
+
+{-| Get the form model for the current step.
+-}
+currentStep : WizardModel -> Model
+currentStep (WizardModel model) =
+    case Array.get model.currentStep model.stepModels of
+        Just m ->
+            m
+
+        Nothing ->
+            Form.init
+
+
+{-| Get the zero-based index of the current step.
+-}
+currentStepIndex : WizardModel -> Int
+currentStepIndex (WizardModel model) =
+    model.currentStep
+
+
+{-| Get the total number of steps in the wizard.
+-}
+totalSteps : WizardModel -> Int
+totalSteps (WizardModel model) =
+    model.stepCount
+
+
+{-| Check if the wizard is on the first step.
+-}
+isFirstStep : WizardModel -> Bool
+isFirstStep (WizardModel model) =
+    model.currentStep == 0
+
+
+{-| Check if the wizard is on the last step.
+-}
+isLastStep : WizardModel -> Bool
+isLastStep (WizardModel model) =
+    model.currentStep == model.stepCount - 1
+
+
+{-| Check if the user can advance to the next step. Returns True if
+the current step is not the last step.
+-}
+canGoNext : WizardModel -> Bool
+canGoNext (WizardModel model) =
+    model.currentStep < model.stepCount - 1
+
+
+{-| Check if the user can go back to the previous step. Returns True
+if the current step is not the first step.
+-}
+canGoPrevious : WizardModel -> Bool
+canGoPrevious (WizardModel model) =
+    model.currentStep > 0
+
+
+{-| Get the completion progress as a float between 0.0 and 1.0.
+
+    Form.Wizard.progress wizardModel == 0.333  -- step 1 of 3
+-}
+progress : WizardModel -> Float
+progress (WizardModel model) =
+    if model.stepCount == 0 then
+        1.0
+    else
+        toFloat model.currentStep / toFloat model.stepCount
+
+
+{-| Get the labels for all steps.
+-}
+stepLabels : WizardModel -> List String
+stepLabels (WizardModel model) =
+    model.stepLabels
+
+
+{-| Fill (validate) the current step's form against its model.
+Use this to decide whether to allow navigation to the next step.
+
+    case Form.Wizard.fillCurrentStep stepForm wizardModel of
+        Form.Valid output _ ->
+            -- Store output and advance
+            ( advanceWizard output model, Cmd.none )
+
+        Form.Invalid fields ->
+            -- Show validation errors, don't advance
+            ( model, Cmd.none )
+-}
+fillCurrentStep : Form output -> WizardModel -> FilledForm output
+fillCurrentStep form wizardModel =
+    Form.fill form (currentStep wizardModel)

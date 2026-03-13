@@ -1,0 +1,494 @@
+module Form.List exposing
+    ( ListModel
+    , ListMsg(..)
+    , ListConfig
+    , init
+    , update
+    , items
+    , itemCount
+    , add
+    , remove
+    , move
+    , swap
+    , toList
+    , mapItems
+    , view
+    , viewCustom
+    , isEmpty
+    , canAdd
+    , canRemove
+    )
+
+
+{-| Repeatable field groups for dynamic form lists.
+
+Build forms with add/remove/reorder capabilities for lists of items.
+Each item uses the same `Form` definition, producing a `List` of
+validated outputs.
+
+# Model
+@docs ListModel, ListConfig, init
+
+# Update
+@docs ListMsg, update
+
+# Queries
+@docs items, itemCount, isEmpty, canAdd, canRemove
+
+# Modification
+@docs add, remove, move, swap
+
+# Output
+@docs toList, mapItems
+
+# Rendering
+@docs view, viewCustom
+-}
+
+
+import Array exposing (Array)
+import Form exposing (Form, FilledForm(..), FilledField, Model, Msg(..))
+import Html exposing (Html)
+import Html.Attributes as Attr
+import Html.Events as Events
+import Maybe exposing (Maybe(..))
+
+
+-- TYPES
+
+
+{-| Configuration for a repeatable field list.
+
+  - `minItems` -- minimum number of items (cannot remove below this)
+  - `maxItems` -- maximum number of items (cannot add above this)
+  - `defaultItem` -- function to create initial `Model` for new items
+-}
+type alias ListConfig =
+    { minItems : Int
+    , maxItems : Int
+    , defaultItem : () -> Model
+    }
+
+
+{-| Opaque model for a list of form items. Store one per repeatable
+group in your application model.
+-}
+type ListModel
+    = ListModel
+        { items : Array Model
+        , config : ListConfig
+        , nextId : Int
+        }
+
+
+{-| Messages for list operations. Wrap this in your application Msg
+and delegate to `Form.List.update`.
+-}
+type ListMsg
+    = AddItem
+    | RemoveItem Int
+    | MoveItem Int Int
+    | ItemMsg Int Msg
+
+
+-- INIT
+
+
+{-| Initialize a list model with a given number of starting items.
+
+    Form.List.init 3
+        { minItems = 1
+        , maxItems = 10
+        , defaultItem = \() -> Form.init
+        }
+-}
+init : Int -> ListConfig -> ListModel
+init count config =
+    let
+        clampedCount =
+            clamp config.minItems config.maxItems count
+
+        itemArray =
+            Array.initialize clampedCount (\_ -> config.defaultItem ())
+    in
+    ListModel
+        { items = itemArray
+        , config = config
+        , nextId = clampedCount
+        }
+
+
+-- UPDATE
+
+
+{-| Update a list model in response to a `ListMsg`.
+
+Returns the updated model. Delegates `ItemMsg` to the appropriate
+item's `Form.update`.
+-}
+update : ListMsg -> ListModel -> ListModel
+update msg (ListModel model) =
+    case msg of
+        AddItem ->
+            addItemHelper (ListModel model)
+
+        RemoveItem index ->
+            removeItemHelper index (ListModel model)
+
+        MoveItem from to ->
+            moveItemHelper from to (ListModel model)
+
+        ItemMsg index formMsg ->
+            updateItemHelper index formMsg (ListModel model)
+
+
+addItemHelper : ListModel -> ListModel
+addItemHelper (ListModel model) =
+    if Array.length model.items >= model.config.maxItems then
+        ListModel model
+    else
+        let
+            newItem =
+                model.config.defaultItem ()
+        in
+        ListModel
+            { model
+                | items = Array.push newItem model.items
+                , nextId = model.nextId + 1
+            }
+
+
+removeItemHelper : Int -> ListModel -> ListModel
+removeItemHelper index (ListModel model) =
+    if Array.length model.items <= model.config.minItems then
+        ListModel model
+    else
+        ListModel
+            { model
+                | items = arrayRemove index model.items
+            }
+
+
+moveItemHelper : Int -> Int -> ListModel -> ListModel
+moveItemHelper from to (ListModel model) =
+    case Array.get from model.items of
+        Nothing ->
+            ListModel model
+
+        Just item ->
+            let
+                without =
+                    arrayRemove from model.items
+
+                moved =
+                    arrayInsert to item without
+            in
+            ListModel { model | items = moved }
+
+
+updateItemHelper : Int -> Msg -> ListModel -> ListModel
+updateItemHelper index formMsg (ListModel model) =
+    case Array.get index model.items of
+        Nothing ->
+            ListModel model
+
+        Just itemModel ->
+            let
+                updatedItem =
+                    Form.update formMsg itemModel
+            in
+            ListModel
+                { model
+                    | items = Array.set index updatedItem model.items
+                }
+
+
+-- QUERIES
+
+
+{-| Get the list of item models.
+-}
+items : ListModel -> Array Model
+items (ListModel model) =
+    model.items
+
+
+{-| Get the current number of items in the list.
+-}
+itemCount : ListModel -> Int
+itemCount (ListModel model) =
+    Array.length model.items
+
+
+{-| Check whether the list has no items.
+-}
+isEmpty : ListModel -> Bool
+isEmpty (ListModel model) =
+    Array.isEmpty model.items
+
+
+{-| Check whether another item can be added (below maxItems).
+-}
+canAdd : ListModel -> Bool
+canAdd (ListModel model) =
+    Array.length model.items < model.config.maxItems
+
+
+{-| Check whether an item can be removed (above minItems).
+-}
+canRemove : ListModel -> Bool
+canRemove (ListModel model) =
+    Array.length model.items > model.config.minItems
+
+
+-- MODIFICATION
+
+
+{-| Add a new item to the end of the list using the default item config.
+Returns the model unchanged if at maxItems.
+-}
+add : ListModel -> ListModel
+add listModel =
+    addItemHelper listModel
+
+
+{-| Remove the item at the given index.
+Returns the model unchanged if at minItems or index is out of bounds.
+-}
+remove : Int -> ListModel -> ListModel
+remove index listModel =
+    removeItemHelper index listModel
+
+
+{-| Move an item from one index to another.
+Returns the model unchanged if either index is out of bounds.
+-}
+move : Int -> Int -> ListModel -> ListModel
+move from to listModel =
+    moveItemHelper from to listModel
+
+
+{-| Swap two items by index.
+Returns the model unchanged if either index is out of bounds.
+-}
+swap : Int -> Int -> ListModel -> ListModel
+swap indexA indexB (ListModel model) =
+    case ( Array.get indexA model.items, Array.get indexB model.items ) of
+        ( Just itemA, Just itemB ) ->
+            ListModel
+                { model
+                    | items =
+                        model.items
+                            |> Array.set indexA itemB
+                            |> Array.set indexB itemA
+                }
+
+        _ ->
+            ListModel model
+
+
+-- OUTPUT
+
+
+{-| Fill all items with the given form and collect outputs as a list.
+
+Returns `Nothing` if any item fails validation, `Just` with the
+list of outputs if all succeed.
+-}
+toList : Form output -> ListModel -> Maybe (List output)
+toList form (ListModel model) =
+    let
+        results =
+            Array.toList (Array.map (fillOne form) model.items)
+    in
+    collectResults results []
+
+
+fillOne : Form output -> Model -> Maybe output
+fillOne form itemModel =
+    case Form.fill form itemModel of
+        Valid output _ ->
+            Just output
+
+        Invalid _ ->
+            Nothing
+
+
+collectResults : List (Maybe a) -> List a -> Maybe (List a)
+collectResults remaining acc =
+    case remaining of
+        [] ->
+            Just (List.reverse acc)
+
+        Nothing :: _ ->
+            Nothing
+
+        (Just x) :: rest ->
+            collectResults rest (x :: acc)
+
+
+{-| Apply a function to all filled results, returning Nothing if any
+item fails validation.
+-}
+mapItems : (Int -> Form output -> Model -> a) -> Form output -> ListModel -> Maybe (List a)
+mapItems fn form (ListModel model) =
+    let
+        indexedItems =
+            Array.toIndexedList model.items
+
+        tryOne ( index, itemModel ) =
+            case Form.fill form itemModel of
+                Valid _ _ ->
+                    Just (fn index form itemModel)
+
+                Invalid _ ->
+                    Nothing
+    in
+    collectResults (List.map tryOne indexedItems) []
+
+
+-- RENDERING
+
+
+{-| Render the list with default add/remove buttons.
+
+Takes a rendering function for each item and produces HTML with
+add/remove controls.
+-}
+view :
+    { form : Form output
+    , toMsg : ListMsg -> msg
+    , renderItem : Int -> FilledForm output -> Html msg
+    , addLabel : String
+    , removeLabel : String
+    }
+    -> ListModel
+    -> Html msg
+view config (ListModel model) =
+    let
+        itemViews =
+            Array.toIndexedList model.items
+                |> List.map (viewItem config.form config.toMsg config.renderItem config.removeLabel (canRemove (ListModel model)))
+
+        addButton =
+            if canAdd (ListModel model) then
+                Html.button
+                    [ Events.onClick (config.toMsg AddItem)
+                    , Attr.type_ "button"
+                    ]
+                    [ Html.text config.addLabel ]
+            else
+                Html.text ""
+    in
+    Html.div
+        [ Attr.class "form-list" ]
+        (itemViews ++ [ addButton ])
+
+
+viewItem :
+    Form output
+    -> (ListMsg -> msg)
+    -> (Int -> FilledForm output -> Html msg)
+    -> String
+    -> Bool
+    -> ( Int, Model )
+    -> Html msg
+viewItem form toMsg renderItem removeLabel showRemove ( index, itemModel ) =
+    let
+        filledForm =
+            Form.fill form itemModel
+
+        wrappedFilledForm =
+            mapFilledFormMsg (\formMsg -> toMsg (ItemMsg index formMsg)) filledForm
+
+        removeBtn =
+            if showRemove then
+                Html.button
+                    [ Events.onClick (toMsg (RemoveItem index))
+                    , Attr.type_ "button"
+                    ]
+                    [ Html.text removeLabel ]
+            else
+                Html.text ""
+    in
+    Html.div
+        [ Attr.class "form-list-item" ]
+        [ renderItem index wrappedFilledForm
+        , removeBtn
+        ]
+
+
+{-| Render the list with a fully custom renderer.
+
+Provides complete control over the layout. The renderer receives
+the list model, the filled forms for each item, and helper functions
+for creating add/remove/move messages.
+-}
+viewCustom :
+    { form : Form output
+    , toMsg : ListMsg -> msg
+    , render :
+        { items : List ( Int, FilledForm output )
+        , addMsg : msg
+        , removeMsg : Int -> msg
+        , moveMsg : Int -> Int -> msg
+        , canAdd : Bool
+        , canRemove : Bool
+        , itemCount : Int
+        }
+        -> Html msg
+    }
+    -> ListModel
+    -> Html msg
+viewCustom config (ListModel model) =
+    let
+        filledItems =
+            Array.toIndexedList model.items
+                |> List.map (\( index, itemModel ) -> ( index, Form.fill config.form itemModel ))
+    in
+    config.render
+        { items = filledItems
+        , addMsg = config.toMsg AddItem
+        , removeMsg = \index -> config.toMsg (RemoveItem index)
+        , moveMsg = \from to -> config.toMsg (MoveItem from to)
+        , canAdd = canAdd (ListModel model)
+        , canRemove = canRemove (ListModel model)
+        , itemCount = Array.length model.items
+        }
+
+
+-- HELPERS
+
+
+mapFilledFormMsg : (Msg -> msg) -> FilledForm output -> FilledForm output
+mapFilledFormMsg _ filledForm =
+    filledForm
+
+
+arrayRemove : Int -> Array a -> Array a
+arrayRemove index arr =
+    let
+        before =
+            Array.slice 0 index arr
+
+        after =
+            Array.slice (index + 1) (Array.length arr) arr
+    in
+    Array.append before after
+
+
+arrayInsert : Int -> a -> Array a -> Array a
+arrayInsert index item arr =
+    let
+        before =
+            Array.slice 0 index arr
+
+        after =
+            Array.slice index (Array.length arr) arr
+    in
+    Array.append (Array.push item before) after
+
+
+clamp : Int -> Int -> Int -> Int
+clamp low high value =
+    Basics.max low (Basics.min high value)

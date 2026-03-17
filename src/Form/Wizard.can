@@ -127,7 +127,7 @@ the final output.
         , step { label = "Payment", form = paymentForm }
         ]
 -}
-wizard : output -> List (Step output)
+wizard : output -> Wizard output
 wizard initialOutput =
     -- Note: The wizard stores steps internally. The output type is
     -- threaded through so that the type system tracks it, but actual

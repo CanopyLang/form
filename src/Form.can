@@ -35,6 +35,9 @@ module Form exposing
     , fail
     , isSubmitted
     , getSubmitStatus
+    , decodeBody
+    , decodeErrors
+    , applyServerResponse
     )
 
 
@@ -62,11 +65,17 @@ headless rendering. Forms are defined declaratively using applicative compositio
 
 # Utilities
 @docs getFieldState, fieldIdToString, runValidator, fail
+
+# Server-Side Validation
+@docs decodeBody, decodeErrors, applyServerResponse
 -}
 
 
 import Dict exposing (Dict)
 import Form.Validate as Validate
+import Json.Decode as Decode
+import Json.Encode as Encode
+import Result exposing (Result(..))
 
 
 -- TYPES
@@ -677,3 +686,113 @@ getServerErrors (FieldId fieldId) (Model model) =
 
         Nothing ->
             []
+
+
+-- SERVER-SIDE VALIDATION
+
+
+{-| Decode an HTTP response body and validate it against the same form schema
+used on the client. Returns `Ok output` if the body matches the form's
+validation rules, or `Err` with a list of field-level errors.
+
+Use the same `Form` definition on both client and server for shared validation.
+
+    case Form.decodeBody loginForm bodyDecoder responseBody of
+        Ok loginData ->
+            saveToDatabase loginData
+
+        Err fieldErrors ->
+            respondWithErrors fieldErrors
+-}
+decodeBody : Form output -> Decode.Decoder (List ( String, String )) -> Decode.Value -> Result (List ( FieldId, Error )) output
+decodeBody form decoder jsonBody =
+    case Decode.decodeValue decoder jsonBody of
+        Err _ ->
+            Err [ ( FieldId "__body", Error "Invalid request body" ) ]
+
+        Ok pairs ->
+            let
+                model =
+                    setValues (List.map fieldPairToId pairs) init
+            in
+            case fill form model of
+                Valid output _ ->
+                    Ok output
+
+                Invalid fields ->
+                    Err (extractFieldErrors fields)
+
+
+fieldPairToId : ( String, String ) -> ( FieldId, String )
+fieldPairToId ( key, value ) =
+    ( FieldId key, value )
+
+
+extractFieldErrors : List FilledField -> List ( FieldId, Error )
+extractFieldErrors fields =
+    List.concatMap fieldToErrors fields
+
+
+fieldToErrors : FilledField -> List ( FieldId, Error )
+fieldToErrors field =
+    List.map (\err -> ( field.id, err )) field.errors
+
+
+{-| Decode a JSON error response from a server into form field errors.
+Expects a JSON object where keys are field IDs and values are error
+message strings or arrays of error message strings.
+
+    -- Server response: { "email": "already taken", "name": ["too short", "no spaces"] }
+    case Form.decodeErrors responseBody of
+        Ok errors ->
+            ( { model | formModel = Form.addErrors errors model.formModel }, Cmd.none )
+
+        Err _ ->
+            ( { model | formModel = Form.setFailed "Unknown server error" model.formModel }, Cmd.none )
+-}
+decodeErrors : Decode.Value -> Result Decode.Error (List ( FieldId, Error ))
+decodeErrors jsonBody =
+    Decode.decodeValue errorResponseDecoder jsonBody
+
+
+errorResponseDecoder : Decode.Decoder (List ( FieldId, Error ))
+errorResponseDecoder =
+    Decode.keyValuePairs errorValueDecoder
+        |> Decode.map flattenErrorPairs
+
+
+errorValueDecoder : Decode.Decoder (List Error)
+errorValueDecoder =
+    Decode.oneOf
+        [ Decode.string |> Decode.map (\s -> [ Error s ])
+        , Decode.list (Decode.string |> Decode.map Error)
+        ]
+
+
+flattenErrorPairs : List ( String, List Error ) -> List ( FieldId, Error )
+flattenErrorPairs pairs =
+    List.concatMap expandPair pairs
+
+
+expandPair : ( String, List Error ) -> List ( FieldId, Error )
+expandPair ( key, errors ) =
+    List.map (\err -> ( FieldId key, err )) errors
+
+
+{-| Convenience function that decodes a server error response and applies
+the errors to the form model in one step. If the response cannot be decoded,
+falls back to `setFailed` with a generic error message.
+
+    ServerValidationFailed responseBody ->
+        ( { model | formModel = Form.applyServerResponse responseBody model.formModel }
+        , Cmd.none
+        )
+-}
+applyServerResponse : Decode.Value -> Model -> Model
+applyServerResponse jsonBody model =
+    case decodeErrors jsonBody of
+        Ok errors ->
+            addErrors errors model
+
+        Err _ ->
+            setFailed "Server validation failed" model

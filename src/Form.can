@@ -15,8 +15,10 @@ module Form exposing
     , ValidationStrategy(..)
     , Model
     , Msg(..)
+    , AsyncConfig
     , init
     , update
+    , updateWithEffect
     , FilledForm(..)
     , FilledField
     , fill
@@ -49,10 +51,10 @@ headless rendering. Forms are defined declaratively using applicative compositio
 @docs Form, succeed, append, andThen, optional, disable, map, section
 
 # Types
-@docs FieldId, Error, SubmitStatus, FieldState, ValidationStrategy, Model, Msg
+@docs FieldId, Error, SubmitStatus, FieldState, ValidationStrategy, Model, Msg, AsyncConfig
 
 # TEA Integration
-@docs init, update, FilledForm, FilledField, fill, submit
+@docs init, update, updateWithEffect, FilledForm, FilledField, fill, submit
 
 # Submission Lifecycle
 @docs setSubmitting, setSubmitted, setFailed
@@ -75,7 +77,9 @@ import Dict exposing (Dict)
 import Form.Validate as Validate
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Process
 import Result exposing (Result(..))
+import Task exposing (Task)
 
 
 -- TYPES
@@ -151,17 +155,19 @@ type Model
         , serverErrors : Dict String (List Error)
         , submitStatus : SubmitStatus
         , submitted : Bool
+        , asyncGeneration : Dict String Int
         }
 
 
 {-| Opaque message type for internal form events. Wrap this in your own Msg
-type and delegate to `Form.update`.
+type and delegate to `Form.update` or `Form.updateWithEffect`.
 -}
 type Msg
     = InputChanged FieldId String
     | FieldFocused FieldId
     | FieldBlurred FieldId
     | FormSubmitted
+    | AsyncValidationResult FieldId Int (Result String ())
 
 
 {-| Result of filling (validating) a form against current values.
@@ -446,6 +452,7 @@ init =
         , serverErrors = Dict.empty
         , submitStatus = Idle
         , submitted = False
+        , asyncGeneration = Dict.empty
         }
 
 
@@ -492,6 +499,97 @@ update msg (Model model) =
                     Dict.map (\_ state -> { state | touched = True }) model.fields
             in
             Model { model | fields = touchAll, submitted = True }
+
+        AsyncValidationResult (FieldId fieldId) gen result ->
+            let
+                currentGen =
+                    Dict.get fieldId model.asyncGeneration
+                        |> Maybe.withDefault 0
+            in
+            if currentGen /= gen then
+                Model model
+
+            else
+                case result of
+                    Ok () ->
+                        Model { model | serverErrors = Dict.remove fieldId model.serverErrors }
+
+                    Err errMsg ->
+                        Model { model | serverErrors = Dict.insert fieldId [ Error errMsg ] model.serverErrors }
+
+
+{-| Configuration for async field validation with debouncing.
+
+  - `debounceMs` — how long to wait after the last keystroke before firing
+    the async validator, in milliseconds. `300` is a good default.
+  - `asyncValidator` — given a `FieldId` and current value, return `Just task`
+    to run an async validation, or `Nothing` if no async validation is needed
+    for that field. The task resolves to `Ok ()` on success or `Err message`
+    on failure.
+-}
+type alias AsyncConfig =
+    { debounceMs : Float
+    , asyncValidator : FieldId -> String -> Maybe (Task Never (Result String ()))
+    }
+
+
+{-| Like `update`, but supports async field validation with debouncing.
+
+Use this variant when you have fields that require server-side validation
+(e.g., checking if a username is taken). Each call to `InputChanged` cancels
+any in-flight validation for the same field (via a generation counter) and
+schedules a new one after the `debounceMs` delay.
+
+The returned `Cmd Msg` must be mapped into your own `Msg` type:
+
+    update : Msg -> Model -> ( Model, Cmd Msg )
+    update msg model =
+        case msg of
+            FormMsg formMsg ->
+                let
+                    ( newForm, formCmd ) =
+                        Form.updateWithEffect asyncConfig formMsg model.form
+                in
+                ( { model | form = newForm }
+                , Cmd.map FormMsg formCmd
+                )
+
+When the async validation completes, an `AsyncValidationResult` message is
+sent. Route it back through `updateWithEffect` to apply the result.
+-}
+updateWithEffect : AsyncConfig -> Msg -> Model -> ( Model, Cmd Msg )
+updateWithEffect config msg (Model model as originalModel) =
+    case msg of
+        InputChanged ((FieldId id) as fieldId) value ->
+            let
+                currentGen =
+                    Dict.get id model.asyncGeneration
+                        |> Maybe.withDefault 0
+
+                newGen =
+                    currentGen + 1
+
+                modelWithGen =
+                    Model { model | asyncGeneration = Dict.insert id newGen model.asyncGeneration }
+
+                updatedModel =
+                    update msg modelWithGen
+            in
+            case config.asyncValidator fieldId value of
+                Nothing ->
+                    ( updatedModel, Cmd.none )
+
+                Just asyncTask ->
+                    let
+                        cmd =
+                            Process.sleep config.debounceMs
+                                |> Task.andThen (\_ -> asyncTask)
+                                |> Task.perform (AsyncValidationResult fieldId newGen)
+                    in
+                    ( updatedModel, cmd )
+
+        _ ->
+            ( update msg originalModel, Cmd.none )
 
 
 getFieldStateInternal : String -> Dict String FieldState -> FieldState
